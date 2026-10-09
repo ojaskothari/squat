@@ -218,3 +218,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project data: videos and generated outputs stay out of git
+data/
+first.jpg
+models/
+.DS_Store
