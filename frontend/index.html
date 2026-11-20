@@ -25,6 +25,11 @@
 
   <main id="app" aria-live="polite"></main>
 
+  <!-- three.js r160 is vendored (frontend/vendor/three), not loaded from a CDN -->
+  <script type="importmap">
+    { "imports": { "three": "/static/vendor/three/three.module.min.js",
+                   "three/addons/": "/static/vendor/three/" } }
+  </script>
   <script src="/static/app.js"></script>
 </body>
 </html>

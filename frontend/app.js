@@ -1,8 +1,10 @@
-// Squat Coach frontend: plain JS, no build step, no external libraries.
+// Squat Coach frontend: plain JS, no build step. The 3D viewer uses three.js,
+// vendored in vendor/three (nothing loaded from a CDN).
 // Routes (hash-based, so the server only needs to serve one page):
 //   #/            upload a video
 //   #/job/<id>    progress while the server analyzes it
 //   #/s/<name>    results for one session
+//   #/s/<name>/3d the set in 3D next to the video (viewer.js, loaded on demand)
 //   #/history     all past sessions
 
 const app = document.getElementById("app");
@@ -99,12 +101,7 @@ function renderUpload() {
     </div>
     <div class="card">
       <h2>Filming tips</h2>
-      <ul class="tips">
-        <li>Keep the phone <b>level</b>, about hip height. Tilt makes depth read shallower.</li>
-        <li><b>Stand still</b> for 2 seconds before the first rep (that's when your legs are measured).</li>
-        <li>Keep the leg nearest the camera in view: knee and ankle not hidden by the rack.</li>
-        <li>Any angle works; side-on or a diagonal is best.</li>
-      </ul>
+      <ul class="tips">${(defaults.guide || []).map((g) => `<li><b>${esc(g.title)}.</b> ${esc(g.detail)}</li>`).join("")}</ul>
     </div>
     <div class="card" id="recent" hidden><h2>Recent</h2><ul class="sessions"></ul></div>`;
 
@@ -212,6 +209,7 @@ function renderJob(id) {
         app.innerHTML = progressView({ stage: "report", pct: 0, message: "Stopped" });
         showError(j.message);
         app.querySelector(".card").insertAdjacentHTML("beforeend", `<a class="btn secondary" style="margin-top:12px;display:inline-block" href="#/">Try another video</a>`);
+        if (j.quality) app.insertAdjacentHTML("beforeend", qualityCard(j.quality, false));
         return;
       }
       const stage = j.status === "report" ? "report" : "pose";
@@ -230,6 +228,53 @@ function renderJob(id) {
   };
   poll();
   cleanup = () => { stopped = true; clearTimeout(timer); };
+}
+
+// ---------- 3D viewer ----------
+
+async function renderViewer(name, { start = 0, view = null } = {}) {
+  setNav("");
+  app.innerHTML = `<p class="sub">Loading 3D…</p>`;
+  let stopped = false, unmount = () => {};
+  cleanup = () => { stopped = true; unmount(); };
+  try {
+    const enc = encodeURIComponent(name);
+    const [results, pose, { mountViewer }] = await Promise.all([
+      api(`/api/sessions/${enc}`),
+      api(`/files/${enc}/pose.json`),
+      import("/static/viewer.js"),
+    ]);
+    if (stopped) return;
+    app.innerHTML = `
+      <p class="sub" style="margin-bottom:6px"><a href="#/s/${enc}">← Results</a></p>
+      <h1>${esc(niceName(results.video))} <small class="muted">in 3D</small></h1>
+      <div id="viewer"></div>`;
+    unmount = mountViewer(app.querySelector("#viewer"),
+      { pose, results, videoUrl: `/api/sessions/${enc}/video`, start, view });
+  } catch (e) {
+    if (stopped) return;
+    app.innerHTML = `<p class="sub"><a href="#/s/${encodeURIComponent(name)}">← Results</a></p>
+      <div class="error">${esc(e.message.includes("404") ? "No 3D data for this set yet: change a target on the results page (or re-run main.py) to create it." : e.message)}</div>`;
+  }
+}
+
+// ---------- clip check ----------
+
+const MARK = { ok: "✓", warn: "!", fail: "✗", info: "i" };
+
+// issuesOnly: just warnings + failures (results page); otherwise every check (refused clip).
+function qualityCard(q, issuesOnly) {
+  const checks = q.checks.filter((c) => !issuesOnly || c.status === "warn" || c.status === "fail");
+  if (!checks.length) return "";
+  return `
+    <div class="card">
+      <h2>Clip check <small>${issuesOnly ? "worth fixing next time" : "what to change when you film"}</small></h2>
+      <ul class="checks">${checks.map((c) => `
+        <li class="${c.status}"><span class="mark">${MARK[c.status]}</span>
+          <div><b>${esc(c.label)}</b> <span class="muted">${esc(c.value)}</span>
+          ${c.advice ? `<div class="small">${esc(c.advice)}</div>` : ""}</div></li>`).join("")}
+      </ul>
+    </div>`;
 }
 
 // ---------- results ----------
@@ -259,6 +304,7 @@ function drawSession(r) {
     <p class="sub" style="margin-bottom:6px"><a href="#/history">← All sessions</a></p>
     <h1>${esc(niceName(r.video))}</h1>
     <p class="sub">Target ${tempoStr(st.target)} s (±${st.tolerance}) · knee ≤ ${st.depth}°</p>
+    ${r.files && r.files.pose_json ? `<a class="btn" style="display:inline-block;margin:0 0 16px" href="#/s/${encodeURIComponent(r.name)}/3d">View in 3D ▸</a>` : ""}
 
     <div class="stats">
       <div class="stat">
@@ -269,7 +315,7 @@ function drawSession(r) {
       <div class="stat ${depthClass}">
         <div class="label">Depth</div>
         <div class="value">${deepN === r.n_reps ? "All ✓" : `${deepN} / ${r.n_reps}`}</div>
-        <div class="note">${measured.length < r.n_reps ? `${r.n_reps - measured.length} not visible` : `knee ≤ ${st.depth}°`}</div>
+        <div class="note">${measured.length < r.n_reps ? depthGaps(r, measured) : `knee ≤ ${st.depth}°`}</div>
       </div>
       <div class="stat focus ${f ? "bad" : "good"}">
         <div class="label">Work on</div>
@@ -277,6 +323,8 @@ function drawSession(r) {
         <div class="note">${f ? `${fmt(f.mean)} s vs ${+f.target} s · ${f.pct > 0 ? "+" : ""}${Math.round(f.pct)}%` : "all phases within tolerance"}</div>
       </div>
     </div>
+
+    ${r.quality ? qualityCard(r.quality, true) : ""}
 
     <div class="card">
       <h2>Tempo per rep <small>seconds</small></h2>
@@ -356,6 +404,12 @@ function drawSession(r) {
       showError(e.message);
     }
   });
+}
+
+function depthGaps(r, measured) {
+  const unsure = r.reps.filter((x) => x.deep === null && x.uncertain).length;
+  const hidden = r.n_reps - measured.length - unsure;
+  return [unsure && `${unsure} uncertain`, hidden && `${hidden} not visible`].filter(Boolean).join(" · ");
 }
 
 function kneeChip(rep, depth) {
@@ -533,6 +587,10 @@ function route() {
   const h = location.hash.replace(/^#/, "") || "/";
   let m;
   if ((m = h.match(/^\/job\/([\w-]+)$/))) return renderJob(m[1]);
+  if ((m = h.match(/^\/s\/(.+)\/3d(?:\?(.*))?$/))) {
+    const q = new URLSearchParams(m[2] || "");  // ?t=6.4&view=side: open at a moment
+    return renderViewer(decodeURIComponent(m[1]), { start: +q.get("t") || 0, view: q.get("view") });
+  }
   if ((m = h.match(/^\/s\/(.+)$/))) return renderSession(decodeURIComponent(m[1]));
   if (h === "/history") return renderHistory();
   return renderUpload();

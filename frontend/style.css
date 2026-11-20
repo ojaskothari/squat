@@ -137,6 +137,16 @@ h1 { font-size: 24px; line-height: 1.25; margin: 4px 0 4px; letter-spacing: -0.0
 .tips { margin: 0; padding-left: 18px; color: var(--muted); font-size: 14px; }
 .tips li { margin: 4px 0; }
 
+.checks { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+.checks li { display: flex; gap: 10px; padding: 8px 0; border-top: 1px solid var(--border); }
+.checks li:first-child { border-top: 0; }
+.checks .mark { width: 16px; flex: none; font-weight: 700; text-align: center; }
+.checks .ok .mark { color: var(--ok); }
+.checks .warn .mark { color: var(--warn); }
+.checks .fail .mark { color: var(--bad); }
+.checks .info .mark { color: var(--muted); }
+.checks .small { margin-top: 2px; color: var(--muted); }
+
 /* ---------- progress ---------- */
 
 .steps { display: flex; gap: 8px; margin: 6px 0 16px; flex-wrap: wrap; }
@@ -240,6 +250,52 @@ tr.avg td { font-weight: 700; border-bottom: 0; }
 
 .empty { text-align: center; color: var(--muted); padding: 30px 10px; }
 
+/* ---------- 3D viewer ---------- */
+
+h1 small { font-size: 15px; font-weight: 400; }
+.viewer { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; margin-bottom: 12px; }
+.v-pane {
+  position: relative; height: min(68vh, 620px); border-radius: var(--radius); overflow: hidden;
+  background: var(--surface); border: 1px solid var(--border);
+}
+.v-video { background: #000; display: flex; align-items: center; justify-content: center; }
+.v-video video { max-width: 100%; max-height: 100%; display: block; }
+.v-novideo { color: #ccc; font-size: 14px; padding: 20px; text-align: center; }
+.v-3d canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+.v-label {
+  position: absolute; transform: translate(-50%, -50%); pointer-events: none;
+  font-weight: 700; font-size: 15px; padding: 1px 7px; border-radius: 8px;
+  background: var(--surface); border: 1px solid var(--border); color: var(--text);
+}
+.v-label.deep { color: var(--ok); border-color: var(--ok); }
+.v-views { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; gap: 6px; flex-wrap: wrap; }
+.v-views button, .v-reps .btn {
+  font: inherit; font-size: 13px; padding: 5px 10px; border-radius: 999px; cursor: pointer;
+  background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+}
+.v-views button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.v-controls .v-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.v-play { min-width: 52px; }
+.v-time { font-variant-numeric: tabular-nums; font-weight: 600; }
+.v-spacer { flex: 1; }
+.v-rate select { font: inherit; margin-left: 6px; }
+.v-scrub { position: relative; margin: 14px 0 10px; }
+.v-track { position: relative; height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.v-track i { position: absolute; top: 0; bottom: 0; opacity: 0.75; }
+.v-scrub input {
+  position: absolute; inset: -8px 0; width: 100%; height: 24px; margin: 0;
+  background: transparent; -webkit-appearance: none; appearance: none; cursor: pointer;
+}
+.v-scrub input::-webkit-slider-runnable-track { background: transparent; height: 24px; }
+.v-scrub input::-moz-range-track { background: transparent; }
+.v-scrub input::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 6px; height: 24px; border-radius: 3px;
+  background: var(--text); border: 2px solid var(--surface);
+}
+.v-scrub input::-moz-range-thumb { width: 6px; height: 24px; border-radius: 3px; background: var(--text); border: 2px solid var(--surface); }
+.v-reps { display: flex; gap: 6px; flex-wrap: wrap; }
+.v-note { margin: 10px 0 0; }
+
 @media (max-width: 560px) {
   h1 { font-size: 21px; }
   .stats { grid-template-columns: 1fr 1fr; }
@@ -249,4 +305,7 @@ tr.avg td { font-weight: 700; border-bottom: 0; }
   .fields .wide { grid-column: span 2; }
   .bottoms img { height: 240px; }
   th:last-child, td:last-child { display: none; }  /* 'When' column */
+  .viewer { grid-template-columns: 1fr; }
+  .v-pane.v-video { height: 34vh; }
+  .v-pane.v-3d { height: 52vh; }
 }
