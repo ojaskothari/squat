@@ -7,15 +7,18 @@ if the camera moved), before any timing or angles. Each check gets
 ok / warn / fail and a sentence on how to film it better. Any fail means
 the report would be made-up numbers, so report.py refuses the clip instead.
 
-Camera motion is measured with optical flow on the background:
-  1. find corner-like points (goodFeaturesToTrack) outside the person's box;
-  2. follow them into the next frame (calcOpticalFlowPyrLK);
+Camera motion: sudden jumps, not slow drift. Hip height is measured from
+the ankles, so a slow pan (iPhone stabilisation re-framing, chay285: 9%
+over 16 s) doesn't change it; a jump mid-rep (a zoom or lens switch,
+img-7447: 30% zoom at 11 s) does. Every 0.5 s:
+  1. find distinctive background points (ORB) outside a box around the
+     person, widened to cover the bar;
+  2. match them to the sample 0.5 s earlier;
   3. fit one shift + zoom + rotation that moves most of them (RANSAC,
-     so people walking past or a swinging bar don't count);
-  4. chain those frame-to-frame moves to get how far the view drifted
-     from the first frame.
-A phone on a tripod drifts ~1-2% of the frame height (tracking noise);
-handheld or zooming drifts 10%+.
+     so people walking past, mirrors and the bar don't count).
+Comparing neighbours, never chaining, means errors can't add up (the old
+chained version reported a 51% zoom on img-7447 for the whole set).
+Tripod: jumps under ~1% (home 0.3%); 2.5% for ojas205.
 """
 
 import argparse
@@ -26,26 +29,30 @@ import cv2
 import numpy as np
 
 from src.pose import LANDMARK_NAMES, default_csv_path, load_landmarks
-from src.smoothing import STAND_S
 from src.video_io import read_frames, video_info
 
 VIS_MIN = 0.5  # same visibility bar the knee angle uses
 
-# (warn below, fail below) for fractions where higher is better
+# (warn below, fail below) for fractions where higher is better.
+# Judged during the set (first rep - 1 s to last rep + 1 s) when reps were
+# found: the unrack, walkout and picking the phone up afterwards don't count.
 DETECTED = (0.97, 0.90)     # frames with a person found
-START = (0.90, 0.90)        # frames with a person found in the first STAND_S seconds
 LEGS = (0.70, 0.50)         # detected frames with knee + ankle visible
 FRAMED = (0.98, 0.90)       # detected frames with hips, knees, ankles inside the picture
-# (warn above, fail above) for camera motion, as fractions of the frame height
-DRIFT = (0.03, 0.06)
-ZOOM = (0.03, 0.06)
+# Camera jumps within 0.5 s, during the set (warn above; never a fail on its own,
+# since slow motion no longer affects the numbers)
+JUMP_SHIFT = 0.03           # fraction of the frame height
+JUMP_ZOOM = 0.05            # |scale - 1|
 TRACKED_MIN = 0.7           # below this, too little background to judge motion
 LEG_FRAC = (0.08, 0.35)     # hip-to-ankle height / frame height: too far below, too close above
 MIN_FPS = 24
+VIEW_WARN_DEG = 60          # camera this far off side-on (toward front/back): depth less reliable
+VIEW_COST_WARN = 0.08       # leg-length fit error above this: depth less reliable
 
-MOTION_WIDTH = 360          # motion is measured on frames shrunk to this width (fast)
-MOTION_STEP = 2             # ...and on every 2nd frame
-MOTION_VERSION = 1          # bump to invalidate cached motion results
+MOTION_WIDTH = 480          # motion is measured on frames shrunk to this width (fast)
+MOTION_EVERY_S = 0.5        # ...every this many seconds
+MIN_INLIERS = 25            # background points that must agree for a sample to count
+MOTION_VERSION = 2          # bump to invalidate cached motion results
 
 # How to film, in the order that matters most. Shown on the upload page
 # and used in the advice below.
@@ -53,13 +60,16 @@ GUIDE = [
     ("Phone must not move",
      "Tripod, or prop it against a bag or bottle. No holding it, no zooming."),
     ("3-4 m away, whole body in frame",
-     "Head to feet plus a bit of floor, for the whole set."),
-    ("Hip to chest height, level",
+     "Head to feet plus a bit of floor, for the whole set. Close up, the near plate "
+     "hides your hips at the bottom."),
+    ("Hip height, level",
      "Not on the floor pointing up: that hides you behind the plates and stretches your legs."),
-    ("30-45° off side-on, toward your front",
-     "Pure side-on puts the plates over your face, and then the pose model can't find you."),
-    ("Stand still for 2 s first",
-     "Start recording after the walk-out. Your legs are measured while you stand."),
+    ("Side-on to 45° off it",
+     "Side-on is the most accurate for depth. Up to 45° (front or behind) works; nearer "
+     "front-on or behind than that, depth can't be measured well."),
+    ("Lock out between reps",
+     "Standing straight between reps is what everything is measured against. The unrack "
+     "and walkout are fine to leave in."),
     ("1080p, 30 fps",
      "Plenty for this. 4K only makes processing slower."),
 ]
@@ -67,8 +77,12 @@ GUIDE = [
 
 # ---------- camera motion ----------
 
-def _person_box(lm, i, w, h, margin_x=0.4, margin_y=0.15):
-    """Bounding box (x0, y0, x1, y1) in pixels around all landmarks of frame i, or None."""
+def _person_box(lm, i, w, h, margin_x=0.4, bar_frac=0.7, margin_y=0.15):
+    """Box (x0, y0, x1, y1) in pixels around all landmarks of frame i, or None.
+
+    At least bar_frac x the person's height either side horizontally, so a
+    loaded bar (wider than the shoulders, and moving) is masked too.
+    """
     if i >= len(lm["t_s"]) or not lm["n_poses"][i] > 0:
         return None
     xs = np.array([lm[f"{n}_x"][i] for n in LANDMARK_NAMES]) * w
@@ -76,53 +90,65 @@ def _person_box(lm, i, w, h, margin_x=0.4, margin_y=0.15):
     if np.isnan(xs).all():
         return None
     x0, x1, y0, y1 = np.nanmin(xs), np.nanmax(xs), np.nanmin(ys), np.nanmax(ys)
-    mx, my = margin_x * (x1 - x0) + 10, margin_y * (y1 - y0) + 10
+    mx = max(margin_x * (x1 - x0), bar_frac * (y1 - y0)) + 10
+    my = margin_y * (y1 - y0) + 10
     return (max(0, x0 - mx), max(0, y0 - my), min(w, x1 + mx), min(h, y1 + my))
 
 
 def measure_motion(frames):
-    """How far the view drifted from the first frame.
+    """Camera jump between each pair of neighbouring samples.
 
-    frames: iterable of (t, gray_image, person_box or None). The box is left
+    frames: iterable of (t, gray_image, person_box or None); the box is left
     out when looking for background points.
-    Returns dict: drift (max shift, fraction of frame height), zoom (max
-    |scale - 1|), t_worst (when the view was furthest from the start),
-    tracked (fraction of frame pairs where the fit worked).
+    Returns {"series": [[t, shift, zoom, ok], ...]}: shift = how far the
+    frame centre moved since the previous sample (fraction of frame height),
+    zoom = |scale - 1|, ok = 1 if enough background points agreed.
     """
-    prev = None
-    cum = np.eye(3)  # first frame -> current frame
-    drift, zoom, t_worst, n_pairs, n_ok = 0.0, 0.0, None, 0, 0
+    orb = cv2.ORB_create(1500)
+    matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
+    prev, series = None, []
     for t, gray, box in frames:
         mask = np.full(gray.shape, 255, np.uint8)
         if box is not None:
             x0, y0, x1, y1 = (int(v) for v in box)
             mask[y0:y1, x0:x1] = 0
+        kp, des = orb.detectAndCompute(gray, mask)
         if prev is not None:
-            n_pairs += 1
-            p_gray, p_mask = prev
-            pts = cv2.goodFeaturesToTrack(p_gray, maxCorners=300, qualityLevel=0.01,
-                                          minDistance=8, mask=p_mask)
-            if pts is not None and len(pts) >= 15:
-                nxt, status, _ = cv2.calcOpticalFlowPyrLK(p_gray, gray, pts, None)
-                good = status.ravel() == 1
-                if good.sum() >= 15:
-                    m, inliers = cv2.estimateAffinePartial2D(
-                        pts[good], nxt[good], method=cv2.RANSAC, ransacReprojThreshold=2.0)
-                    if m is not None and inliers.sum() >= 10:
-                        cum = np.vstack([m, [0, 0, 1]]) @ cum
-                        n_ok += 1
-            shift = np.hypot(cum[0, 2], cum[1, 2]) / gray.shape[0]
-            scale = np.sqrt(abs(np.linalg.det(cum[:2, :2])))
-            if max(shift, abs(scale - 1)) > max(drift, zoom):
-                t_worst = t
-            drift, zoom = max(drift, shift), max(zoom, abs(scale - 1))
-        prev = (gray, mask)
-    return {"drift": float(drift), "zoom": float(zoom), "t_worst": t_worst,
-            "tracked": n_ok / n_pairs if n_pairs else 0.0}
+            row = [t, float("nan"), float("nan"), 0]
+            p_kp, p_des = prev
+            if des is not None and p_des is not None:
+                matches = matcher.match(p_des, des)
+                if len(matches) >= MIN_INLIERS:
+                    p0 = np.float32([p_kp[m.queryIdx].pt for m in matches])
+                    p1 = np.float32([kp[m.trainIdx].pt for m in matches])
+                    A, inliers = cv2.estimateAffinePartial2D(
+                        p0, p1, method=cv2.RANSAC, ransacReprojThreshold=3.0)
+                    if A is not None and inliers.sum() >= MIN_INLIERS:
+                        c = np.array([gray.shape[1] / 2, gray.shape[0] / 2])
+                        moved = A[:, :2] @ c + A[:, 2] - c
+                        scale = np.sqrt(abs(np.linalg.det(A[:, :2])))
+                        row = [t, float(np.hypot(*moved) / gray.shape[0]), float(abs(scale - 1)), 1]
+            series.append(row)
+        prev = (kp, des)
+    return {"series": series}
 
 
-def camera_motion(video, lm, step=MOTION_STEP, width=MOTION_WIDTH):
-    """measure_motion on the real video, with the person masked out."""
+def motion_in(motion, window=None):
+    """Biggest jumps within window (t0, t1) -> shift, zoom, t_worst, tracked."""
+    rows = [r for r in motion["series"] if window is None or window[0] <= r[0] <= window[1]]
+    ok = [r for r in rows if r[3]]
+    if not ok:
+        return {"shift": 0.0, "zoom": 0.0, "t_worst": None, "tracked": 0.0}
+    worst = max(ok, key=lambda r: max(r[1] / JUMP_SHIFT, r[2] / JUMP_ZOOM))
+    return {"shift": max(r[1] for r in ok), "zoom": max(r[2] for r in ok),
+            "t_worst": worst[0], "tracked": len(ok) / len(rows)}
+
+
+def camera_motion(video, lm, every_s=MOTION_EVERY_S, width=MOTION_WIDTH):
+    """measure_motion on the real video, with the person (and bar) masked out."""
+    fps = 1 / np.nanmedian(np.diff(lm["t_s"])) if len(lm["t_s"]) > 1 else 30.0
+    step = max(1, round(fps * every_s))
+
     def frames():
         box = None
         for i, (t, frame) in enumerate(read_frames(video)):
@@ -160,16 +186,18 @@ def _grade_min(value, warn_fail):
     return "fail" if value < fail else "warn" if value < warn else "ok"
 
 
-def _grade_max(value, warn_fail):
-    warn, fail = warn_fail
-    return "fail" if value > fail else "warn" if value > warn else "ok"
+def leg_stats(lm, window=None):
+    """Fractions the checks are based on, from landmarks alone.
 
-
-def leg_stats(lm, stand_s=STAND_S):
-    """Fractions the checks are based on, from landmarks alone."""
+    window: (t0, t1) seconds to judge (the set); None = the whole clip.
+    """
     t = lm["t_s"]
+    keep = np.ones(len(t), bool) if window is None else (t >= window[0]) & (t <= window[1])
+    if not keep.any():
+        keep[:] = True
+    lm = {k: v[keep] for k, v in lm.items()}
+    t = t[keep]
     found = lm["n_poses"] > 0
-    start = t < t[0] + stand_s
 
     vis = {s: np.minimum(lm[f"{s}_knee_vis"], lm[f"{s}_ankle_vis"]) for s in ("left", "right")}
     side = max(vis, key=lambda s: np.nanmean(vis[s][found]) if found.any() else 0)
@@ -185,7 +213,6 @@ def leg_stats(lm, stand_s=STAND_S):
     n = max(found.sum(), 1)
     return {
         "detected": float(found.mean()),
-        "start": float(found[start].mean()) if start.any() else 0.0,
         "legs": float((vis[side][found] > VIS_MIN).sum() / n),
         "framed": float(inside[found].sum() / n),
         "leg_frac": float(np.nanmedian(leg[found])) if found.any() else float("nan"),
@@ -193,14 +220,16 @@ def leg_stats(lm, stand_s=STAND_S):
     }
 
 
-def check_clip(video, csv_path, lm=None, motion=None):
+def check_clip(video, csv_path, lm=None, motion=None, window=None, ka=None):
     """All checks for one clip -> {"verdict": ok|warn|fail, "checks": [...]}.
 
     Each check: id, label, status (ok|warn|fail|info), value (what was
     measured, as text), advice (how to fix it; empty when ok).
+    window: (t0, t1) of the set, if reps were found; ka: knee_angles()
+    output, for the camera-angle check.
     """
     lm = load_landmarks(csv_path) if lm is None else lm
-    st = leg_stats(lm)
+    st = leg_stats(lm, window)
     info = video_info(video)
     checks = []
 
@@ -210,36 +239,32 @@ def check_clip(video, csv_path, lm=None, motion=None):
 
     add("detected", "Person found", _grade_min(st["detected"], DETECTED),
         f"in {st['detected']:.0%} of frames",
-        "The pose model lost you. Usually the plates or rack hide your head and shoulders "
-        "(it finds people by their face and upper body first): turn the phone 30-45° toward "
-        "your front and raise it to chest height.")
-
-    add("start", "Standing start", _grade_min(st["start"], START),
-        f"found in {st['start']:.0%} of the first {STAND_S:g} s",
-        "Your standing height and leg length are measured in the first seconds. Start "
-        "recording after the walk-out, and stand still in view for 2 s before the first rep.")
+        "The pose model lost you. Usually the near plate hides your body at the bottom "
+        "because the phone is too close (it finds people by their face and upper body "
+        "first): move it back to 3-4 m at hip height, and turn it 20-45° off side-on.")
 
     if motion is None:
         motion = cached_motion(video, csv_path, lm)
-    if motion["tracked"] < TRACKED_MIN:
+    mv = motion_in(motion, window)
+    if mv["tracked"] < TRACKED_MIN:
         add("camera", "Camera still", "warn",
-            f"couldn't tell (background tracked in {motion['tracked']:.0%} of frames)",
-            "Too little background detail to check if the phone moved. Make sure it's on a "
-            "tripod or propped up: tempo is timed from where your hips are in the picture.")
+            f"couldn't tell (background matched in {mv['tracked']:.0%} of samples)",
+            "Too little steady background to check if the phone moved. Make sure it's on a "
+            "tripod or propped up, and not zoomed while recording.")
     else:
-        status = max(_grade_max(motion["drift"], DRIFT), _grade_max(motion["zoom"], ZOOM),
-                     key=["ok", "warn", "fail"].index)
-        when = f", most around {motion['t_worst']:.0f} s" if status != "ok" and motion["t_worst"] else ""
-        add("camera", "Camera still", status,
-            f"view moved {motion['drift']:.0%} of the frame, zoom changed {motion['zoom']:.0%}{when}",
-            "The phone moved or zoomed. Tempo is timed from where your hips are in the "
-            "picture, so any camera movement looks like you moving. Use a tripod or prop "
-            "the phone up, and don't zoom while recording.")
+        jumped = mv["shift"] > JUMP_SHIFT or mv["zoom"] > JUMP_ZOOM
+        when = f" (worst at {mv['t_worst']:.0f} s)" if jumped and mv["t_worst"] is not None else ""
+        add("camera", "Camera still", "warn" if jumped else "ok",
+            f"biggest jump in 0.5 s: moved {mv['shift']:.1%} of the frame, "
+            f"zoom {mv['zoom']:.0%}{when}",
+            "The view jumped or zoomed during the set (a bump, a zoom, or the phone "
+            "switching lenses as you walked close). A rep around then may be timed or "
+            "measured wrong. Keep the phone fixed, don't zoom, and stay 3-4 m away.")
 
     add("legs", "Knee and ankle visible", _grade_min(st["legs"], LEGS),
         f"{st['legs']:.0%} of frames ({st['side']} leg)",
         "The knee angle needs the near leg's knee and ankle. Move so the rack upright or "
-        "plates aren't in front of your legs, and keep the phone at hip to chest height.")
+        "plates aren't in front of your legs, and keep the phone at hip height, 3-4 m away.")
 
     add("framed", "Legs in frame", _grade_min(st["framed"], FRAMED),
         f"{st['framed']:.0%} of frames",
@@ -257,6 +282,18 @@ def check_clip(video, csv_path, lm=None, motion=None):
         "the phone closer (3-4 m)." if np.isfinite(lf) and lf < LEG_FRAC[0] else
         "Very close: perspective distorts your leg lengths. Move the phone back to 3-4 m.")
 
+    if ka is not None:
+        deg, cost = ka["view_deg"], ka["view_cost"]
+        status = "warn" if deg > VIEW_WARN_DEG or cost > VIEW_COST_WARN else "ok"
+        add("view", "Camera angle", status,
+            f"about {deg:.0f}° off side-on, leg lengths consistent to {cost:.0%}",
+            "Depth is less reliable from here: reps where the two depth measurements "
+            "disagree are marked uncertain. Side-on, or up to 45° off it, at hip height "
+            "works best." if deg > VIEW_WARN_DEG else
+            "Your leg lengths don't stay consistent through the reps, so depth is less "
+            "reliable (often knees pushing out at a diagonal view, or a small, distant "
+            "lifter). Side-on, or closer, measures depth best.")
+
     fps = info["fps"]
     add("fps", "Frame rate", "warn" if fps < MIN_FPS else "ok", f"{fps:.0f} fps",
         "Below 24 fps, phase times get coarse. Record at 30 fps.")
@@ -271,11 +308,13 @@ def check_clip(video, csv_path, lm=None, motion=None):
     return {"verdict": verdict, "checks": checks, "motion": motion}
 
 
-def describe(quality):
-    """Clip check as text lines."""
+def describe(quality, issues_only=False):
+    """Clip check as text lines (issues_only: just the warnings and failures)."""
     mark = {"ok": "✓", "warn": "!", "fail": "✗", "info": "i"}
     lines = [f"Clip check: {quality['verdict']}"]
     for c in quality["checks"]:
+        if issues_only and c["status"] not in ("warn", "fail"):
+            continue
         lines.append(f"  {mark[c['status']]} {c['label']}: {c['value']}")
         if c["advice"]:
             lines.append(f"      -> {c['advice']}")

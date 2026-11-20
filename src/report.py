@@ -18,6 +18,9 @@ import numpy as np
 
 from src.angles import AGREE_DEG, bottom_angle, describe, knee_angles
 from src.pose import LANDMARK_NAMES, load_landmarks, px
+from src.quality import check_clip
+from src.recon_export import export_pose
+from src.quality import describe as describe_quality
 from src.reps import find_reps
 from src.smoothing import process
 from src.video_io import read_frames
@@ -317,25 +320,44 @@ def results_json(video, sig, ka, rows, focus, target, tol, depth_goal):
 
 
 def make_report(video, csv_path, out_dir, target, tol, depth_goal, focal=None):
-    """Run steps 3-5 on cached landmarks and write the report files
-    (report.txt, report.png, bottoms.jpg, results.json).
+    """Run steps 3-5 on cached landmarks, check the clip, and write the report
+    files (report.txt, report.png, bottoms.jpg, results.json).
 
-    Returns the results dict (with the printable report under "text"),
-    or None if no reps were found.
+    Returns the results dict (with the printable report under "text"). If no
+    reps were found or the clip check fails, the numbers would be made up,
+    so it refuses instead: returns {"refused": True, "quality", "text"},
+    writes only report.txt (why, and how to film it better) and removes
+    results from earlier runs.
     """
     lm, sig, ka, reps = analyze(csv_path, focal)
-    if not reps:
-        return None
-    rows = rep_rows(reps, sig["t"], ka["knee"], target, tol, depth_goal, ka["knee_vert"])
+    window = (sig["t"][reps[0].start] - 1, sig["t"][reps[-1].end] + 1) if reps else None
+    quality = check_clip(video, csv_path, lm, window=window, ka=ka if reps else None)
+    quality = {"verdict": quality["verdict"], "checks": quality["checks"]}  # JSON-able part
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    if not reps or quality["verdict"] == "fail":
+        why = "found no reps" if not reps else "this clip can't be measured reliably"
+        text = f"Squat report: {Path(video).name}\nNo report: {why}.\n\n{describe_quality(quality)}"
+        for name in ("results.json", "report.png", "bottoms.jpg", "pose.json"):
+            (out_dir / name).unlink(missing_ok=True)
+        (out_dir / "report.txt").write_text(text + "\n")
+        return {"refused": True, "quality": quality, "text": text}
+
+    rows = rep_rows(reps, sig["t"], ka["knee"], target, tol, depth_goal, ka["knee_vert"])
     text, focus = text_report(video, rows, ka, target, tol, depth_goal)
+    if quality["verdict"] != "ok":
+        text += "\n\n" + describe_quality(quality, issues_only=True)
     (out_dir / "report.txt").write_text(text + "\n")
     plot_report(sig, ka, rows, target, depth_goal, out_dir / "report.png")
     bottom_frames(video, lm, sig, ka, rows, depth_goal, out_dir / "bottoms.jpg")
 
+    pose = export_pose(lm, sig, ka, reps)
+    (out_dir / "pose.json").write_text(json.dumps(pose, separators=(",", ":")))
+
     results = results_json(video, sig, ka, rows, focus, target, tol, depth_goal)
+    results["quality"] = quality
+    results["files"]["pose_json"] = "pose.json"
     (out_dir / "results.json").write_text(json.dumps(results))
     results["text"] = text
     return results

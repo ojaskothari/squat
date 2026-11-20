@@ -62,9 +62,8 @@ def main():
 
     out_dir = Path("data/out") / video.stem
     results = make_report(video, csv_path, out_dir, args.target, args.tolerance, args.depth, args.focal)
-    if results is None:
-        sys.exit("Found no reps. Is your whole body in frame, and do you stand still "
-                 "for a moment before the first rep?")
+    if results.get("refused"):
+        sys.exit("\n" + results["text"])
 
     print()
     print(results["text"])

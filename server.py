@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 from src.angles import DEPTH_GOAL
 from src.pose import DEFAULT_MODEL, default_csv_path, run_pose
 from src.reps import TARGET, TOLERANCE
+from src.quality import GUIDE
 from src.report import make_report
 
 VIDEO_DIR = Path("data/videos")
@@ -74,6 +75,13 @@ def _check_name(name):
         raise HTTPException(400, "Bad session name")
 
 
+def _refusal_message(quality):
+    failed = [c["label"].lower() for c in quality["checks"] if c["status"] == "fail"]
+    if failed:
+        return "This clip can't be measured reliably: " + ", ".join(failed) + "."
+    return "Found no reps. Is your whole body in frame, and do you stand up straight between reps?"
+
+
 def _analyze(job_id, video, settings):
     """Background job: pose (cached) -> report. Progress goes into jobs[job_id]."""
     try:
@@ -84,10 +92,9 @@ def _analyze(job_id, video, settings):
         _update(job_id, status="report", progress=1.0, message="Timing reps and measuring depth…")
         results = make_report(video, csv_path, OUT_DIR / video.stem, tuple(settings.target),
                               settings.tolerance, settings.depth)
-        if results is None:
-            _update(job_id, status="error",
-                    message="Found no reps. Is your whole body in frame, and do you stand "
-                            "still for a moment before the first rep?")
+        if results.get("refused"):
+            _update(job_id, status="error", quality=results["quality"],
+                    message=_refusal_message(results["quality"]))
             return
         _update(job_id, status="done", message="Done", session=video.stem)
     except Exception as e:  # report any failure to the page instead of hanging
@@ -164,26 +171,34 @@ def resettings(name: str, settings: Settings):
         raise HTTPException(409, "Pose data missing for this session; upload it again.")
     results = make_report(video, csv_path, OUT_DIR / name, tuple(settings.target),
                           settings.tolerance, settings.depth)
-    if results is None:
-        raise HTTPException(422, "Found no reps.")
+    if results.get("refused"):
+        raise HTTPException(422, _refusal_message(results["quality"]))
     return session(name)
 
 
 @app.get("/api/defaults")
 def defaults():
     return {"target": list(TARGET), "tolerance": TOLERANCE, "depth": DEPTH_GOAL,
-            "model_ok": DEFAULT_MODEL.exists()}
+            "model_ok": DEFAULT_MODEL.exists(),
+            "guide": [{"title": t, "detail": d} for t, d in GUIDE]}
 
 
 @app.get("/files/{name}/{filename}")
 def files(name: str, filename: str):
     _check_name(name)
-    if filename not in {"report.png", "bottoms.jpg", "report.txt"}:
+    if filename not in {"report.png", "bottoms.jpg", "report.txt", "pose.json"}:
         raise HTTPException(404)
     path = OUT_DIR / name / filename
     if not path.exists():
         raise HTTPException(404)
     return FileResponse(path)
+
+
+@app.get("/api/sessions/{name}/video")
+def session_video(name: str):
+    """The original upload, for the 3D viewer (range requests, so the page can seek)."""
+    _check_name(name)
+    return FileResponse(_video_for(name))
 
 
 @app.get("/")

@@ -31,22 +31,29 @@ Pose-sequence format, one JSON per clip, data/recon/<clip>.<source>.json:
   the original camera's viewpoint and lined up with the video
 
 ### Phase 1: viewer v0, on the Mac, no GPU
-- [ ] 1.1 Exporter src/recon_export.py: pipeline → pose JSON. Body from
-      MediaPipe world landmarks (rough, ok for v0), legs from our own
-      3D rebuild where available. Rotate so the floor is flat and the
-      lifter faces a fixed direction (fit the floor to the ankles).
-- [ ] 1.2 Viewer in frontend/: Three.js (vendored locally, no CDN, as
-      for the rest of the frontend). Video on the left, 3D on the right,
-      one shared timeline; drag to rotate; floor grid.
-- [ ] 1.3 Buttons: Camera view (matches the video), Side view (the
-      "virtual side view"), Front view, Free.
-- [ ] 1.4 Overlays: knee-angle arc + number, hip-vs-knee depth line,
-      body coloured by phase (eccentric / pause / concentric), rep
-      markers on the timeline, low-confidence joints faded.
-- [ ] 1.5 server.py: serve the pose JSON with each session; open the
-      viewer from the results page.
-- Done when: home.mov and ojas205 play in sync, and the side-view
-  button shows a believable side-on squat.
+- [x] 1.1 Exporter src/recon_export.py → data/out/<clip>/pose.json
+      (written by every report). Changed from the plan: not MediaPipe
+      world landmarks (20-40° off at diagonals) but the knee angle's own
+      view factor applied to every near-side joint, so the 3D knee angle
+      equals the report's (home: within 0.4°, p95). Widths from MediaPipe
+      world; far side mirrored (symmetric squat assumed); head from the
+      ear (nose is a guess from behind). Frames the pipeline rejects
+      (ankle above hip) are left empty.
+- [x] 1.2 frontend/viewer.js, three.js r160 vendored in
+      frontend/vendor/three (MIT). Video left, 3D right, one timeline
+      (the video is the clock; own clock if the video can't play).
+- [x] 1.3 Buttons: Your camera / Side / Front / Free (drag = free).
+- [x] 1.4 Knee arc + angle label (green when ≤ depth goal), knee-height
+      line, body coloured by phase, phase strip under the scrubber, rep
+      buttons, far side faded, low-confidence joints drawn smaller.
+- [x] 1.5 server.py: /files/<name>/pose.json and
+      /api/sessions/<name>/video (range requests, so seeking works);
+      "View in 3D" on the results page; #/s/<name>/3d?t=6.4&view=side
+      opens at a moment.
+- [ ] Check video + 3D sync in a real browser (headless Chrome can't
+      decode iPhone HEVC .MOV, so screenshots showed the 3D only).
+- Known v0 roughness: arms when filmed from behind (MediaPipe guesses
+  hidden wrists); brief height spikes at lockout and while walking.
 
 ### Phase 2: real 3D reconstruction in Colab
 - [ ] 2.1 Colab notebook (notebooks/recon_colab.ipynb): mount Google
@@ -212,7 +219,14 @@ or below hip height, or with heavy occlusion.
       needed any more. Leg swaps checked: none in the 5 usable clips.
 - [ ] Next for accuracy: two-phone recordings at diagonal views (Phase 4)
       to decide between / blend the main angle and the cross-check there.
-- [ ] Known: quality.py not wired in. Camera-motion check falsely fails
-      chay285 / img-7447 (lifter, bar, or phone pick-up at clip end);
-      "standing start" check is obsolete. side.MOV (occluded) gives 12
-      fragment reps and should be refused instead.
+- [x] 2026-11-20: clip check wired in (report.make_report → main.py,
+      server, web page). Judged during the set only (first rep − 1 s to
+      last rep + 1 s). Camera check rebuilt: ORB background matches between
+      samples 0.5 s apart, warns on sudden jumps (shift > 3%, zoom > 5%),
+      never fails on motion alone (hip-above-ankle ignores slow drift). The
+      old chained version invented a 51% zoom on img-7447. New camera-angle
+      warning (> 60° off side-on or leg-length fit > 8%). "Standing start"
+      check removed. Fail or no reps → no numbers, just why + how to film
+      (stale results deleted). Results: home, ojas205, chay285 ok;
+      diag_01 warn (angle fit 12%); img-7447 warn (real 26% zoom at 11 s);
+      side.MOV refused (person found 77%, knee + ankle 39%).
