@@ -23,7 +23,7 @@ from mediapipe.tasks.python.vision import (
     RunningMode,
 )
 
-from src.video_io import read_frames
+from src.video_io import read_frames, video_info
 
 DEFAULT_MODEL = Path("models/pose_landmarker_heavy.task")
 
@@ -76,11 +76,14 @@ def _pick_person(poses, prev_hip, w, h):
     return dists.index(min(dists))
 
 
-def run_pose(video_path, csv_path, model_path=DEFAULT_MODEL, num_poses=1):
+def run_pose(video_path, csv_path, model_path=DEFAULT_MODEL, num_poses=1, progress=None):
     """Run pose on every frame of video_path and write one CSV row per frame.
 
     Frames with no detection get NaN landmarks (not skipped), so frame
     count and timing stay intact for later steps.
+    progress: optional function called with a 0-1 fraction as frames are done.
+    Writes to a temporary file first, so a crash never leaves a half-finished
+    CSV that later runs would mistake for a cached result.
     """
     model_path = Path(model_path)
     if not model_path.exists():
@@ -96,14 +99,16 @@ def run_pose(video_path, csv_path, model_path=DEFAULT_MODEL, num_poses=1):
 
     csv_path = Path(csv_path)
     csv_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = csv_path.with_suffix(".partial.csv")
     nan_row = {c: math.nan for c in COLUMNS}
+    total = max(video_info(video_path)["frame_count"], 1)  # an estimate, for progress only
 
     start = time.time()
     n_frames = n_missing = 0
     last_ms = -1
     prev_hip = None
     with PoseLandmarker.create_from_options(options) as landmarker, \
-            open(csv_path, "w", newline="") as f:
+            open(tmp_path, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=COLUMNS)
         writer.writeheader()
 
@@ -138,9 +143,17 @@ def run_pose(video_path, csv_path, model_path=DEFAULT_MODEL, num_poses=1):
             writer.writerow(row)
 
             n_frames += 1
+            if progress and n_frames % 10 == 0:
+                progress(min(n_frames / total, 1.0))
             if n_frames % 100 == 0:
                 print(f"  {n_frames} frames ({n_frames / (time.time() - start):.1f} fps)")
 
+    if n_frames == 0:
+        tmp_path.unlink(missing_ok=True)
+        raise ValueError(f"Couldn't read any frames from {video_path}")
+    tmp_path.replace(csv_path)
+    if progress:
+        progress(1.0)
     elapsed = time.time() - start
     print(f"Pose done: {n_frames} frames in {elapsed:.1f} s, "
           f"{n_missing} with no person detected -> {csv_path}")
