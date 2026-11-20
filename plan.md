@@ -5,8 +5,93 @@ Analyze phone videos of my squat sets to get, per rep:
 - depth: does my knee angle (the angle between thigh and shin) reach
   90° or less at the bottom? That's my standard for low enough.
 - eccentric / pause / concentric time, against my 2-2-1 target tempo
-I squat alone, so this replaces a coach watching. I'm building it to
-learn computer vision and ML, so I write the code myself.
+I squat alone, so this replaces a coach watching.
+
+Product goal (2026-11): one phone, any angle, in a real gym, with
+measured accuracy. Live per-rep cues during the set, a detailed review
+after it, and a 3D view of the set that can be turned to a true side
+view even when filmed from 45°. See Roadmap.
+
+## Roadmap: to the 3D viewer
+Order matters: build the viewer on the rough 3D we already have, so the
+whole experience works before the better 3D model arrives. Then
+swapping in WHAM / 4DHumans is only a data change.
+
+### Phase 0: housekeeping (before starting)
+- [ ] Commit the 2026-11-18 pipeline changes (walkout / standing fix).
+- [ ] Decide the 3D data format (below) so every phase writes the same
+      thing.
+
+Pose-sequence format, one JSON per clip, data/recon/<clip>.<source>.json:
+- source ("pipeline" | "wham" | "4dhumans"), fps, frame times (s)
+- joint names + per-frame 3D positions (metres, y up, floor at y = 0,
+  lifter facing +z), per-joint confidence (0–1)
+- per-frame knee angle, phase label, rep number (from the pipeline)
+- video size + camera position/direction, so the 3D can be drawn from
+  the original camera's viewpoint and lined up with the video
+
+### Phase 1: viewer v0, on the Mac, no GPU
+- [ ] 1.1 Exporter src/recon_export.py: pipeline → pose JSON. Body from
+      MediaPipe world landmarks (rough, ok for v0), legs from our own
+      3D rebuild where available. Rotate so the floor is flat and the
+      lifter faces a fixed direction (fit the floor to the ankles).
+- [ ] 1.2 Viewer in frontend/: Three.js (vendored locally, no CDN, as
+      for the rest of the frontend). Video on the left, 3D on the right,
+      one shared timeline; drag to rotate; floor grid.
+- [ ] 1.3 Buttons: Camera view (matches the video), Side view (the
+      "virtual side view"), Front view, Free.
+- [ ] 1.4 Overlays: knee-angle arc + number, hip-vs-knee depth line,
+      body coloured by phase (eccentric / pause / concentric), rep
+      markers on the timeline, low-confidence joints faded.
+- [ ] 1.5 server.py: serve the pose JSON with each session; open the
+      viewer from the results page.
+- Done when: home.mov and ojas205 play in sync, and the side-view
+  button shows a believable side-on squat.
+
+### Phase 2: real 3D reconstruction in Colab
+- [ ] 2.1 Colab notebook (notebooks/recon_colab.ipynb): mount Google
+      Drive, install WHAM, run on all 6 clips. Tripod clips: treat the
+      camera as fixed (skip camera-motion tracking). Fallback if WHAM
+      won't install: 4DHumans (frame by frame, then smooth).
+- [ ] 2.2 Pick the lifter when several people are found: match to the
+      person MediaPipe tracked (hip position per frame).
+- [ ] 2.3 Handle portrait rotation and the 60 fps clip (ojas205).
+- [ ] 2.4 Export the same pose JSON (SMPL joints → our joint names),
+      save to Drive, download into data/recon/.
+- Done when: 6 *.wham.json files load in the viewer.
+
+### Phase 3: compare and decide
+- [ ] 3.1 Viewer toggle: pipeline 3D vs WHAM 3D on the same clip.
+- [ ] 3.2 Accuracy table: bottom knee angle per rep, from WHAM vs our
+      pipeline vs truth (home.mov side-on 2D). Plus whether the depth
+      verdict (≤ 90°) agrees on every clip, and how each handles the
+      occluded side.MOV.
+- [ ] 3.3 Decide: if WHAM is clearly better, it becomes the detailed
+      review's knee angle; the pipeline stays for live mode.
+- Done when: the table is in this file with a decision.
+
+### Phase 4: ground truth (needed to claim accuracy)
+- [ ] 4.1 Recording protocol: two phones at once, one side-on (truth)
+      plus one at 20° / 45° / rear-45°; clap at the start to sync;
+      bodyweight and loaded; several lifters.
+- [ ] 4.2 Error by camera angle for each method. This is the
+      "accurate to X° from any angle" number.
+
+### Later (after the viewer)
+- Correction model trained on phase 4 data (removes the 3D model's bias)
+- Live web app: on-device MediaPipe, per-rep spoken cues
+- Small distilled model so live mode gets near-3D-quality knee angles
+- Real users (team / gym), history, coach view
+- Balance, bar path, joint loads (OpenSim), physics
+
+### Open questions / risks
+- Licensing: SMPL and models built on it are research-only. Fine for
+  experiments; check before anything commercial. Viewer uses a simple
+  stylised body, not the SMPL mesh.
+- WHAM on loaded deep squats is untested: it may pull deep poses toward
+  "average" and read shallow. Phase 3 measures this.
+- MediaPipe world landmarks (v0) are 20–40° off at diagonal views: v0
+  will look rough. Expected; it's for building the UI.
 
 ## Decisions so far
 - Python (OpenCV, MediaPipe, NumPy, SciPy, matplotlib), Python 3.12 venv.
@@ -72,8 +157,62 @@ or below hip height, or with heavy occlusion.
 
 ## Status
 - [x] Repo created, cloned into VS Code, .gitignore excludes videos
-- [ ] Python 3.12 venv + libraries installed, requirements.txt saved
-- [ ] Step 1: read_frames(path) yields (timestamp_s, frame). Print the
-      reported FPS and frame count, frames actually read, last
-      timestamp, min/max gap between timestamps, first frame's shape;
-      save first frame as first.jpg to check orientation.
+- [x] Python 3.12 venv + libraries installed, requirements.txt saved
+      (opencv-python and opencv-contrib-python both installed: keep one)
+- [x] Step 1: src/video_io.py. diag_01: 706 frames, 0–23.50 s, gaps
+      0.025–0.042 s, frames come out upright (1280×720 portrait).
+- [x] Step 2: src/pose.py → data/landmarks/<clip>.csv (all 33 points,
+      image + world coords, NaN rows when no person). Heavy model in
+      models/. src/check_pose.py plots. Left leg far more visible;
+      hip visibility is always ~1.0, so it's useless.
+- [x] Step 4: src/smoothing.py. Hip height in leg lengths, gap fill,
+      30 Hz resample, Savitzky–Golay (9 frames) → height + speed.
+- [x] Step 5: src/reps.py. Hysteresis −0.15 / −0.05, still = |speed|
+      < 0.08, pause = still AND near bottom. diag_01: 5 reps, mean
+      1.69 / 0.65 / 0.76 s vs 2-2-1 (pauses too short).
+- [x] Step 3: src/angles.py. Perspective 3D rebuild from the ankle
+      using standing lengths (2D and MediaPipe world angles are off by
+      20–40° at this view). diag_01: 78–87° at the bottom, all ≤ 90°.
+      Accurate to ~2° with a level phone; tilt makes it read shallower.
+      diag_01 is actually filmed from BEHIND, not the front.
+- [x] Step 6: main.py + src/report.py. `python main.py <video>` → pose
+      (cached) → data/out/<video>/report.txt, report.png, bottoms.jpg.
+      Options: --target 2-2-1, --tolerance, --depth 90, --force.
+      "Work on" = phase furthest from target by PERCENTAGE (within
+      tolerance ignored). Reps whose knee can't be seen are not counted
+      as deep enough.
+- [x] Tests: tests/ (25 fake-data tests, all pass)
+- [x] Web app: server.py (FastAPI) + frontend/ (plain HTML/CSS/JS, no
+      build step, no CDN). `.venv/bin/python server.py` → localhost:8000;
+      `--lan` to open it from a phone on the same Wi-Fi. Upload with
+      progress, results (stat cards, tempo bars, interactive chart, bottom
+      frames, table), re-score with new targets without re-running pose,
+      history. Uploads saved as data/videos/<date_time>_<name>.<ext>.
+- [ ] Optional: review video with skeleton, live angle and phase drawn on
+- [ ] Validate knee angle: film side-on + usual angle at the same time
+- [x] 2026-11-18: hip height is now hip-above-ankle / local standing
+      reference (median of straight-leg frames, 2D knee > 165°, ±3 s,
+      interpolated between). Handles unrack + walkout + walking toward the
+      camera; leg lengths scale with it. Rep start/end use standing = 0
+      (no more max-overshoot bug). chay285 3/3 reps, ojas205 3/3 (was 0),
+      img-7447 3/3 (was 2, broken), home + diag_01 unchanged or better.
+- [x] 2026-11-19: knee angle rebuilt. Cause of the 4-8° too-deep error:
+      (1) per-frame depth guesses turned pixel noise into depth; (2)
+      MediaPipe's thigh reads ~5% short when bent even side-on (shin ~2%).
+      Now: one view factor per clip (fit so thigh/shin keep their length,
+      with that drift), horizontal distances un-squashed (src/angles.py
+      fit_view / planar_angle). home.mov within ~1° of side-on truth per
+      rep, standing 175° (was 159°). Cross-check from up/down distances only
+      (vertical_angle); report withholds the depth verdict when the two
+      split across the goal by >3°, shows a range when they differ >10°.
+      Simulation: ≤3° from any view 40°+ off front/back, but knees pushed
+      out at a diagonal view can push the main angle up to 11° shallow;
+      the cross-check holds (≤2°). diag_01 now: 5 of 5 depth uncertain
+      (82-102°); its old "all deep" was never verified. No focal length
+      needed any more. Leg swaps checked: none in the 5 usable clips.
+- [ ] Next for accuracy: two-phone recordings at diagonal views (Phase 4)
+      to decide between / blend the main angle and the cross-check there.
+- [ ] Known: quality.py not wired in. Camera-motion check falsely fails
+      chay285 / img-7447 (lifter, bar, or phone pick-up at clip end);
+      "standing start" check is obsolete. side.MOV (occluded) gives 12
+      fragment reps and should be refused instead.
