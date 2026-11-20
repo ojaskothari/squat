@@ -9,7 +9,7 @@ import unittest
 
 import numpy as np
 
-from src.angles import _angle, reconstruct_angle
+from src.angles import _angle, fit_view, planar_angle, reconstruct_angle, vertical_angle
 
 THIGH, SHIN = 0.45, 0.43  # meters
 FOCAL = 1000.0            # px
@@ -122,6 +122,76 @@ class TestReconstruction(unittest.TestCase):
         R = camera(135, 0)
         t2, s2 = (R @ thigh)[None, :2], (R @ shin)[None, :2]
         self.assertGreater(abs(_angle(t2, s2)[0] - 85), 15)
+
+
+SET_KNEES = (178, 165, 150, 130, 110, 95, 85, 75)  # one squat, top to bottom
+
+
+def film_set(yaw, pitch=0.0, knees_out=0.0, dist=3.5):
+    """Simulate a squat seen from one camera; returns knee->hip and knee->ankle
+    image vectors in standing-leg-heights (as knee_angles makes them) + truth."""
+    R = camera(yaw, pitch)
+    proj = lambda p: FOCAL * p[:2] / p[2]
+    ankle = np.array([0.15, 0.7, dist])
+    thighs, shins, true = [], [], []
+    for knee_deg in SET_KNEES:
+        thigh, shin = leg_3d(knee_deg, 0.4 * (180 - knee_deg), knees_out if knee_deg < 170 else 0)
+        knee = ankle - R @ shin
+        hip = knee + R @ thigh
+        thighs.append(proj(hip) - proj(knee))
+        shins.append(proj(ankle) - proj(knee))
+        true.append(_angle(thigh[None], shin[None])[0])
+    up = R @ np.array([0, 0, 1.0])
+    ref = np.linalg.norm(proj(ankle + up * (SHIN + THIGH)) - proj(ankle))
+    thighs, shins = np.array(thighs) / ref, np.array(shins) / ref
+    len_t, len_s = np.linalg.norm(thighs[0]), np.linalg.norm(shins[0])  # standing frame
+    return thighs, shins, len_t, len_s, np.array(true)
+
+
+VIEW_YAWS = (40, 60, 90, 120, 140, 220, 240, 270, 300, 320)  # 40+ deg off front/back
+
+
+class TestViewCorrected(unittest.TestCase):
+    """The method used: one view factor per clip, horizontal distances un-squashed."""
+
+    def angles(self, **kw):
+        th, sh, lt, ls, true = film_set(**kw)
+        view, _ = fit_view(th, sh, np.ones(len(th), bool), lt, ls, k_thigh=0, k_shin=0)
+        return planar_angle(th, sh, view), vertical_angle(th, sh, lt, ls, 0, 0), true, view
+
+    def test_any_view_level_camera(self):
+        """Every frame of the squat within 3 deg (measured: 0 side-on, up to
+        2.6 at 40 deg off front/back, from perspective at 3.5 m)."""
+        for yaw in VIEW_YAWS:
+            got, _, true, _ = self.angles(yaw=yaw)
+            np.testing.assert_allclose(got, true, atol=3.0, err_msg=f"yaw {yaw}")
+
+    def test_view_factor_found(self):
+        """The fitted factor is the sine of the angle between line of sight and
+        facing, to within 0.1 (perspective shifts it a little off side-on)."""
+        for yaw in VIEW_YAWS:
+            *_, view = self.angles(yaw=yaw)
+            self.assertAlmostEqual(view, abs(np.sin(np.radians(yaw))), delta=0.1, msg=f"yaw {yaw}")
+
+    def test_standing_reads_straight(self):
+        """The old per-frame rebuild read ~160 standing on real clips; this can't drift there."""
+        for yaw in VIEW_YAWS:
+            got, *_ = self.angles(yaw=yaw)
+            self.assertGreater(got[0], 175, msg=f"yaw {yaw}")
+
+    def test_cross_check_at_depth(self):
+        """Up/down-only angle agrees at the bottom (it's noisy near straight, not at depth)."""
+        for yaw in VIEW_YAWS:
+            _, vert, true, _ = self.angles(yaw=yaw)
+            np.testing.assert_allclose(vert[-4:], true[-4:], atol=2.5, err_msg=f"yaw {yaw}")
+
+    def test_knees_out_cross_check_still_holds(self):
+        """Knees pushed out leave the plane the main method assumes (measured:
+        up to 11 deg off at diagonal views, ~1.5 side-on); the up/down check
+        doesn't care. This is why reps where they disagree are flagged."""
+        for yaw in (45, 135, 225, 315):
+            _, vert, true, _ = self.angles(yaw=yaw, knees_out=20)
+            np.testing.assert_allclose(vert[-4:], true[-4:], atol=3.0, err_msg=f"yaw {yaw}")
 
 
 if __name__ == "__main__":
