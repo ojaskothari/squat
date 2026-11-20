@@ -95,16 +95,16 @@ def split_rep(h, speed, i_down, i_up, lo, hi, still_v=STILL_V, near=NEAR):
         i_up = hi
 
     # Real start: walk back from the crossing while still moving down, or
-    # not yet back near the standing level. The second condition stops a
-    # brief slowdown early in the descent from cutting the rep short.
-    top_before = np.nanmax(h[lo:i_down + 1])
+    # not yet back near standing (0: height is measured from a local
+    # straight-leg reference). The second condition stops a brief slowdown
+    # early in the descent from cutting the rep short. Not the max height
+    # before the rep: a brief overshoot at lockout would set it out of reach.
     start = _walk(i_down, -1, lo, hi,
-                  lambda j: speed[j] < -still_v or h[j] < top_before - near)
+                  lambda j: speed[j] < -still_v or h[j] < -near)
 
     # Real end: same idea forward from the up-crossing.
-    top_after = np.nanmax(h[i_up:hi + 1])
     end = _walk(i_up, +1, lo, hi,
-                lambda j: speed[j] > still_v or h[j] < top_after - near)
+                lambda j: speed[j] > still_v or h[j] < -near)
 
     bottom = start + int(np.nanargmin(h[start:end + 1]))
     depth = float(h[bottom])

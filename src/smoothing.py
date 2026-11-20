@@ -23,30 +23,88 @@ from scipy.signal import savgol_filter
 
 from src.pose import default_csv_path, load_landmarks, px
 
-STAND_S = 1.5        # assume you stand still for at least this long at the start
+STAND_S = 1.5        # fallback: assume you stand still for this long at the start
 MAX_GAP_S = 0.2      # interpolate missing stretches shorter than this; longer stay NaN
 FPS = 30.0           # uniform grid to resample onto
 WINDOW_S = 0.27      # Savitzky-Golay window (~8 frames -> 9, must be odd)
 POLYORDER = 2
+STRAIGHT_DEG = 165   # both 2D knee angles above this = standing (true from any view:
+                     # a straight leg looks straight from every direction)
+REF_WINDOW_S = 3.0   # standing reference = median straight-leg height within +-this
+REF_SMOOTH_S = 1.0   # then a moving average, so the reference itself adds no speed
 
 
-def hip_height(lm, stand_s=STAND_S):
+def leg_height_px(lm):
+    """Vertical hip-above-ankle distance in pixels, per frame.
+
+    Visibility-weighted mean of both legs (a hidden ankle is still roughly
+    right in y, and is down-weighted). NaN where the pose is impossible
+    (ankle level with or above the hip: a mis-fit, e.g. leaning on the rack).
+    """
+    ds, ws = [], []
+    for s in ("left", "right"):
+        ds.append(px(lm, f"{s}_ankle", "y") - px(lm, f"{s}_hip", "y"))
+        ws.append(np.clip(np.nan_to_num(lm[f"{s}_ankle_vis"]), 0.05, 1.0))
+    d, w = np.array(ds), np.array(ws)
+    w = np.where(np.isnan(d), 0, w)
+    with np.errstate(invalid="ignore"):
+        out = np.nansum(d * w, axis=0) / w.sum(axis=0)
+    out[w.sum(axis=0) == 0] = np.nan
+    out[out <= 0] = np.nan
+    return out
+
+
+def knee_angle_2d(lm, side):
+    """Hip-knee-ankle angle as drawn in the image, degrees."""
+    p = {j: np.column_stack([px(lm, f"{side}_{j}", "x"), px(lm, f"{side}_{j}", "y")])
+         for j in ("hip", "knee", "ankle")}
+    u, v = p["hip"] - p["knee"], p["ankle"] - p["knee"]
+    cos = np.sum(u * v, axis=1) / (np.linalg.norm(u, axis=1) * np.linalg.norm(v, axis=1))
+    return np.degrees(np.arccos(np.clip(cos, -1, 1)))
+
+
+def _rolling(t, y, half_s, fn):
+    """fn over the finite values of y within +-half_s of each sample (NaN if none)."""
+    lo = np.searchsorted(t, t - half_s)
+    hi = np.searchsorted(t, t + half_s, side="right")
+    out = np.full(len(t), np.nan)
+    for i, (a, b) in enumerate(zip(lo, hi)):
+        win = y[a:b]
+        win = win[np.isfinite(win)]
+        if win.size:
+            out[i] = fn(win)
+    return out
+
+
+def standing_reference(t, d, straight, window_s=REF_WINDOW_S, smooth_s=REF_SMOOTH_S):
+    """Standing leg height (px) near each frame, from straight-leg frames.
+
+    Local rather than one number for the clip, because walking out of the
+    rack toward or away from the camera changes how tall you look. Between
+    standing moments (mid-rep) it's interpolated from the ones either side.
+    """
+    ref = _rolling(t, np.where(straight, d, np.nan), window_s, np.median)
+    ok = np.isfinite(ref)
+    if ok.sum() < 2:  # never clearly standing: best guess is the tallest you look
+        return np.full(len(t), np.nanpercentile(d, 95))
+    ref = np.interp(t, t[ok], ref[ok])
+    return _rolling(t, ref, smooth_s / 2, np.mean)
+
+
+def hip_height(lm):
     """Hip height in leg lengths, up = positive, 0 = standing.
 
-    Returns (t, height, leg_px). Leg length = median standing hip-to-ankle
-    height, measured on whichever leg's ankle is more visible while standing.
+    Measured from the ankles, not a fixed point in the image, so it moves
+    with you: the unrack, the walkout and the camera distance don't shift
+    "standing". Returns (t, height, ref_px): ref_px = local standing
+    hip-above-ankle height in pixels per frame.
     """
     t = lm["t_s"]
-    hip_y = (px(lm, "left_hip", "y") + px(lm, "right_hip", "y")) / 2
-    standing = t < t[0] + stand_s
-
-    side = max(("left", "right"), key=lambda s: np.nanmean(lm[f"{s}_ankle_vis"][standing]))
-    leg = px(lm, f"{side}_ankle", "y") - px(lm, f"{side}_hip", "y")
-    leg_px = float(np.nanmedian(leg[standing]))
-
-    stand_hip = np.nanmedian(hip_y[standing])
-    height = -(hip_y - stand_hip) / leg_px  # flip sign: image y grows downward
-    return t, height, leg_px
+    d = leg_height_px(lm)
+    straight = np.fmin(knee_angle_2d(lm, "left"), knee_angle_2d(lm, "right")) > STRAIGHT_DEG
+    ref = standing_reference(t, d, straight)
+    height = d / ref - 1
+    return t, height, ref
 
 
 def fill_short_gaps(t, y, max_gap_s=MAX_GAP_S):
@@ -110,12 +168,13 @@ def smooth_and_speed(y, fps=FPS, window_s=WINDOW_S, polyorder=POLYORDER):
 
 def process(lm):
     """Landmarks -> dict with raw and smoothed hip height and speed on a uniform grid."""
-    t, height, leg_px = hip_height(lm)
+    t, height, ref = hip_height(lm)
     height = fill_short_gaps(t, height)
     t_u, h_u = resample_uniform(t, height)
     smooth, speed = smooth_and_speed(h_u)
     return {"t_raw": t, "h_raw": height, "t": t_u, "h": h_u,
-            "smooth": smooth, "speed": speed, "leg_px": leg_px}
+            "smooth": smooth, "speed": speed,
+            "ref_px": ref, "leg_px": float(np.nanmedian(ref))}
 
 
 def noise_level(sig, stand_s=STAND_S):
