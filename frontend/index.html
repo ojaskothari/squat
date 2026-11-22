@@ -3,24 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1b1b1f" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>Squat Coach</title>
+  <link rel="preload" href="/static/vendor/fonts/barlow-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/vendor/fonts/barlow-condensed-700.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <header class="topbar">
-    <a href="#/" class="brand" aria-label="Squat Coach home">
-      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-        <path d="M3 8h18M5 5v6M19 5v6M8 21l2-7 2 3 2-3 2 7" fill="none" stroke="currentColor"
-              stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      Squat Coach
-    </a>
-    <nav>
-      <a href="#/" data-nav="upload">New set</a>
-      <a href="#/history" data-nav="history">History</a>
-    </nav>
+    <div class="wrap">
+      <a href="#/" class="brand" aria-label="Squat Coach home">Squat Coach</a>
+      <nav>
+        <a href="#/" data-nav="upload">Analyze</a>
+        <a href="#/history" data-nav="history">Your sets</a>
+      </nav>
+      <a href="#/" class="btn" id="cta">Upload a set</a>
+    </div>
   </header>
 
   <main id="app" aria-live="polite"></main>

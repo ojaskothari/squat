@@ -44,7 +44,7 @@ export function mountViewer(root, { pose, results, videoUrl, start = 0, view = n
         </div>
       </div>
     </div>
-    <div class="card v-controls">
+    <div class="panel v-controls">
       <div class="v-row">
         <button class="btn v-play" aria-label="Play">▶</button>
         <span class="v-time">0.0 s</span>

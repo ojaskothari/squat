@@ -135,6 +135,21 @@ def job_status(job_id: str):
         return dict(jobs[job_id])
 
 
+def _feed_extras(r, points=120):
+    """Small extras for the session feed: a downsampled hip-height trace and depth counts."""
+    t, h = r["series"]["t"], r["series"]["height"]
+    step = max(1, len(t) // points)
+    reps = r["reps"]
+    knees = [x["knee"] for x in reps if x.get("knee") is not None]
+    return {
+        "trace": {"t": t[::step], "h": h[::step],
+                  "reps": [[x["start"], x["end"]] for x in reps]},
+        "duration": round(t[-1] - t[0], 1) if t else None,
+        "n_deep": sum(1 for x in reps if x.get("deep")),
+        "best_knee": min(knees) if knees else None,
+    }
+
+
 @app.get("/api/sessions")
 def sessions():
     out = []
@@ -145,7 +160,8 @@ def sessions():
             continue
         out.append({"name": r["name"], "video": r["video"], "n_reps": r["n_reps"],
                     "all_deep": r["all_deep"], "focus_text": r["focus_text"],
-                    "averages": r["averages"],
+                    "focus": r.get("focus"), "averages": r["averages"],
+                    "settings": r["settings"], **_feed_extras(r),
                     "updated": datetime.fromtimestamp(f.stat().st_mtime).isoformat(timespec="minutes")})
     return sorted(out, key=lambda s: s["updated"], reverse=True)
 
