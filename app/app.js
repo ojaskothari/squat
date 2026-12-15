@@ -12,6 +12,8 @@ const IDX = { left_hip: 23, right_hip: 24, left_knee: 25, right_knee: 26, left_a
 // Points kept per frame for drawing the skeleton on the saved video.
 const DRAW_PTS = [11, 12, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32];
 const DRAW = [[11, 12], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 31], [28, 32], [27, 29], [28, 30]];
+const MUXER = "https://cdn.jsdelivr.net/npm/mp4-muxer@5.2.2/build/mp4-muxer.mjs";
+const OUT_FPS = 30;
 const PHASE_COLORS = { down: "#d62728", pause: "#2ca02c", up: "#9467bd" };
 const FONT = 'system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif';
 
@@ -64,6 +66,8 @@ async function startStream(video_constraints, cam = null) {
   mirrored = facing === "user";
   video.srcObject = stream;
   video.classList.toggle("mirror", mirrored);
+  $("overlay").classList.toggle("mirror", mirrored);
+  $("overlay").getContext("2d").clearRect(0, 0, $("overlay").width, $("overlay").height);
   await video.play();
   seen = 0;
   if (!rec) $("record").disabled = true; // until pose frames flow (see onFrame)
@@ -159,7 +163,10 @@ async function openCamera() {
     await listCameras(); // labels are only available after camera permission
     const id = stream.getVideoTracks()[0].getSettings?.().deviceId;
     const cam = cameras.find((c) => c.id === id);
-    if (cam) { currentId = cam.id; mirrored = cam.facing === "user"; video.classList.toggle("mirror", mirrored); }
+    if (cam) {
+      currentId = cam.id; mirrored = cam.facing === "user";
+      video.classList.toggle("mirror", mirrored); $("overlay").classList.toggle("mirror", mirrored);
+    }
   } catch (e) {
     $("home-status").textContent = e.name === "NotAllowedError"
       ? "Camera access was blocked. Allow it in your browser settings and try again."
@@ -225,7 +232,23 @@ function onFrame(meta) {
   // which would leave a hole at the start of a set. Allow Start once frames flow.
   if (!rec && seen >= 10 && $("record").disabled) $("record").disabled = false;
   if (rec) rec.push({ ...frame, t: frame.t - recStart });
+  drawLive(frame);
   updateHint(frame);
+}
+
+// Live skeleton: a see-through layer over the camera feed. Only the lines are
+// redrawn, so the preview itself stays smooth.
+function drawLive(frame) {
+  const c = $("overlay");
+  if (c.width !== frame.w || c.height !== frame.h) { c.width = frame.w; c.height = frame.h; }
+  const ctx = c.getContext("2d");
+  ctx.clearRect(0, 0, c.width, c.height);
+  if (frame.d) drawSkeleton(ctx, frame.d, frame.w, frame.h, visibleSide(frame.p));
+}
+
+function visibleSide(p) {
+  const v = (s) => Math.min(p[`${s}_knee`][2], p[`${s}_ankle`][2]);
+  return v("left") >= v("right") ? "left" : "right";
 }
 
 function legVisible(p) {
@@ -394,7 +417,8 @@ async function renderTracked(rawBlob, frames, result, offset, onProgress, token)
     canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext("2d");
     const side = result?.ka.side ?? "left";
-    const total = frames.length ? frames[frames.length - 1].t - offset : src.duration || 1;
+    const lastT = frames.length ? frames[frames.length - 1].t - offset : 0;
+    const dur = Number.isFinite(src.duration) && src.duration > 0 ? src.duration : lastT;
 
     const paint = (mediaTime) => {
       const tau = mediaTime + offset; // landmark time
@@ -405,35 +429,101 @@ async function renderTracked(rawBlob, frames, result, offset, onProgress, token)
         .sort((a, b) => Math.abs(a.t - tau) - Math.abs(b.t - tau))[0];
       if (near?.d && Math.abs(near.t - tau) < 0.2) drawSkeleton(ctx, near.d, w, h, side);
       if (result) drawBox(ctx, w, h, overlayAt(result, tau));
-      onProgress(Math.min(1, mediaTime / total));
     };
-    paint(0);
 
-    const out = makeRecorder(canvas.captureStream(30));
-    if (!out) throw new Error("this browser can't record video");
-    const parts = [];
-    out.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
-    out.start(1000);
-    const ended = new Promise((ok) => { src.onended = ok; });
-    if (src.requestVideoFrameCallback) {
-      const step = (now, meta) => { if (token !== renderToken) return; paint(meta.mediaTime); src.requestVideoFrameCallback(step); };
-      src.requestVideoFrameCallback(step);
-    } else {
-      const step = () => { if (token !== renderToken || src.ended) return; paint(src.currentTime); requestAnimationFrame(step); };
-      requestAnimationFrame(step);
-    }
-    await src.play();
-    await Promise.race([ended, new Promise((ok) => {
-      const check = setInterval(() => { if (token !== renderToken) { clearInterval(check); ok(); } }, 200);
-      src.addEventListener("ended", () => clearInterval(check));
-    })]);
-    src.pause();
-    if (token !== renderToken) { out.stop(); return null; }
-    return await stopRecorder(out, parts);
+    const exact = await encodeFrameByFrame(src, canvas, paint, dur, onProgress, token);
+    if (exact !== undefined) return exact;
+    return await encodeRealtime(src, canvas, paint, dur, onProgress, token);
   } finally {
     URL.revokeObjectURL(url);
     src.remove();
   }
+}
+
+// Steady 30 fps: step through the recording one frame time at a time, draw,
+// and hand each picture to the video encoder with its exact timestamp. How
+// fast the phone gets through it doesn't change how the result plays.
+// Returns undefined if this browser can't encode video this way.
+async function encodeFrameByFrame(src, canvas, paint, dur, onProgress, token) {
+  if (!window.VideoEncoder || !window.VideoFrame || !(dur > 0)) return undefined;
+  const { width: w, height: h } = canvas;
+  let config = null;
+  for (const codec of ["avc1.640028", "avc1.4d0028", "avc1.42002a", "avc1.42001f"]) {
+    const c = { codec, width: w, height: h, bitrate: 6_000_000, framerate: OUT_FPS, avc: { format: "avc" } };
+    try { if ((await VideoEncoder.isConfigSupported(c)).supported) { config = c; break; } } catch {}
+  }
+  if (!config) return undefined;
+  let lib;
+  try { lib = await import(MUXER); } catch { return undefined; }
+  const muxer = new lib.Muxer({
+    target: new lib.ArrayBufferTarget(),
+    video: { codec: "avc", width: w, height: h, frameRate: OUT_FPS },
+    fastStart: "in-memory",
+  });
+  let failed = null;
+  const enc = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: (e) => { failed = e; } });
+  enc.configure(config);
+
+  const n = Math.max(1, Math.floor(dur * OUT_FPS));
+  for (let k = 0; k < n; k++) {
+    if (token !== renderToken) { enc.close(); return null; }
+    if (failed) throw failed;
+    const t = Math.min(k / OUT_FPS, dur - 0.001);
+    await seek(src, t);
+    paint(t);
+    const frame = new VideoFrame(canvas, { timestamp: Math.round((k * 1e6) / OUT_FPS), duration: Math.round(1e6 / OUT_FPS) });
+    enc.encode(frame, { keyFrame: k % 60 === 0 });
+    frame.close();
+    while (enc.encodeQueueSize > 4) await new Promise((r) => setTimeout(r, 5));
+    if (k % 3 === 0) onProgress(k / n);
+  }
+  await enc.flush();
+  enc.close();
+  if (failed) throw failed;
+  muxer.finalize();
+  return new Blob([muxer.target.buffer], { type: "video/mp4" });
+}
+
+// Jump to time t and wait until that frame can be drawn. Safari can fire
+// "seeked" a moment before the new picture is ready, so also wait for the
+// next frame callback where there is one (with a short cap).
+function seek(v, t) {
+  return new Promise((ok) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; ok(); } };
+    v.addEventListener("seeked", () => {
+      if (v.requestVideoFrameCallback) { v.requestVideoFrameCallback(finish); setTimeout(finish, 60); }
+      else finish();
+    }, { once: true });
+    v.currentTime = t;
+  });
+}
+
+// Fallback for browsers without the video encoder: play the recording and
+// record the canvas as it's drawn (can stutter).
+async function encodeRealtime(src, canvas, paint, dur, onProgress, token) {
+  const out = makeRecorder(canvas.captureStream(OUT_FPS));
+  if (!out) throw new Error("this browser can't record video");
+  paint(0);
+  const parts = [];
+  out.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
+  out.start(1000);
+  const draw = (t) => { paint(t); onProgress(Math.min(1, t / (dur || 1))); };
+  if (src.requestVideoFrameCallback) {
+    const step = (now, meta) => { if (token !== renderToken) return; draw(meta.mediaTime); src.requestVideoFrameCallback(step); };
+    src.requestVideoFrameCallback(step);
+  } else {
+    const step = () => { if (token !== renderToken || src.ended) return; draw(src.currentTime); requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  }
+  await src.play();
+  await new Promise((ok) => {
+    src.addEventListener("ended", ok, { once: true });
+    const check = setInterval(() => { if (token !== renderToken || src.ended) { clearInterval(check); ok(); } }, 200);
+  });
+  src.pause();
+  if (token !== renderToken) { out.stop(); return null; }
+  return await stopRecorder(out, parts);
 }
 
 // ---- results ----

@@ -258,6 +258,16 @@ or below hip height, or with heavy occlusion.
       Stop the report shows at once, then the video is replayed once with
       skeleton + box (final view-corrected knee angle, rep, phase) drawn
       from the saved landmarks (no model), ~1x the set length.
+- [x] 2026-12-14: saved video was choppy (canvas captureStream +
+      MediaRecorder drops/bunches frames on iPhone). Now built frame by
+      frame: seek to each 1/30 s, draw, VideoEncoder (H.264) + mp4-muxer
+      with exact timestamps -> constant 30 fps (Chrome test: 407 frames,
+      every gap 33.3 ms, 404 distinct). Takes ~1.6x the set length in
+      Chrome; old real-time path kept as fallback when VideoEncoder is
+      missing. Live skeleton back as a transparent canvas over the camera
+      feed (lines only, no angle).
+- [ ] Phone app: check the frame-by-frame save speed on a real iPhone
+      (seeking may be slower than in Chrome).
 - [ ] Phone app: live pose still loses tracking when a plate hides the
       head (same as ojas225side); a tracking glitch can count as a fake
       short rep.

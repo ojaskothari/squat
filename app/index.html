@@ -25,7 +25,10 @@
 </main>
 
 <section id="camera" class="screen" hidden>
-  <div class="stage"><video id="preview" playsinline muted autoplay></video></div>
+  <div class="stage">
+    <video id="preview" playsinline muted autoplay></video>
+    <canvas id="overlay"></canvas>
+  </div>
   <p id="hint" class="hint"></p>
   <div id="controls" class="controls">
     <div class="lens-row">
