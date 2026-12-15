@@ -298,10 +298,7 @@ function startRecorder() {
   if (!recorder) return; // no video then; the analysis still works
   chunks = [];
   recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-  // One piece, no timeslice: iPhone builds a timeslice recording out of
-  // fragments, and the result can report the wrong length and seek badly
-  // (a 22 s set came out as a 10 s video).
-  recorder.start();
+  recorder.start(1000);
   recorderStart = performance.now() / 1000;
 }
 

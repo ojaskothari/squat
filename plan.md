@@ -278,12 +278,10 @@ or below hip height, or with heavy occlusion.
       so if >= half the timed reps fail the feet check it is skipped.
       All 16 clips: every drop checked by eye (walk-ins, re-racks, the
       ojas225side head-occlusion glitches, side.MOV 12 -> 6); no timed
-      mid-set rep lost. Not yet tested on an app recording that includes
-      the walk itself (the saved video was cut short, see below).
-- [x] 2026-12-14: saved video came out short on iPhone (22 s set -> 9.3 s
-      video). Likely cause: recording with a 1 s timeslice makes a
-      fragmented MP4 that iPhone reports/seeks wrongly. Now records in one
-      piece; seeks time out after 1.5 s. Needs checking on the phone.
+      mid-set rep lost. Checked on the app itself: the 22:27 set replayed
+      as the camera in Chrome had a fake rep walking into frame (feet
+      0.40), now dropped; 4 real reps kept. The walk back to the phone
+      shows up as a rep cut off by the stop, also dropped.
 - [ ] Knee angles were badly off on the 2026-12-14 22:27 app set
       (report: 76/68/45/87-102°; camera ~35° from side-on, at home).
 - [ ] Phone app: live pose still loses tracking when a plate hides the

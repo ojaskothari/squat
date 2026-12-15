@@ -1,5 +1,5 @@
 // Offline cache. Bump VERSION whenever an app file changes so phones pick it up.
-const VERSION = "squat-v6";
+const VERSION = "squat-v7";
 const SHELL = ["./", "index.html", "style.css", "app.js", "pipeline.js", "chart.js",
   "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 
