@@ -1,5 +1,5 @@
 // Offline cache. Bump VERSION whenever an app file changes so phones pick it up.
-const VERSION = "squat-v2";
+const VERSION = "squat-v3";
 const SHELL = ["./", "index.html", "style.css", "app.js", "pipeline.js", "chart.js",
   "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 
@@ -32,7 +32,10 @@ async function cacheFirst(req) {
 
 async function networkFirst(req) {
   try {
-    const res = await fetch(req);
+    // "no-cache": always revalidate with the server. Without it the browser's
+    // HTTP cache (GitHub Pages: 10 min) can hand back an old file right after
+    // an update, mixing old and new modules.
+    const res = await fetch(req, { cache: "no-cache" });
     if (res.ok) (await caches.open(VERSION)).put(req, res.clone());
     return res;
   } catch {

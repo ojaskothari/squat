@@ -25,9 +25,9 @@ function drawLine(ctx, xs, ys, X, Y) {
   ctx.stroke();
 }
 
-export function drawReport(canvas, result, cssWidth) {
+export function drawReport(canvas, result, cssWidth, scale = window.devicePixelRatio || 1) {
   const W = cssWidth, H = Math.round(cssWidth * 1.05);
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = scale;
   canvas.width = W * dpr; canvas.height = H * dpr;
   canvas.style.width = W + "px"; canvas.style.height = H + "px";
   const ctx = canvas.getContext("2d");
@@ -122,4 +122,71 @@ export function drawReport(canvas, result, cssWidth) {
     ctx.globalAlpha = 1; ctx.fillStyle = INK; ctx.fillText(name, lx + 19, 18);
     lx += 72;
   }
+}
+
+// The whole report as one picture (for Photos): title, date, averages,
+// rep table, chart, notes. 1080 px wide, height fits the content.
+export function drawReportImage(canvas, result, info) {
+  const W = 1080, pad = 60;
+  const font = 'system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif';
+  const big = document.createElement("canvas");
+  big.width = W; big.height = 5000;
+  const ctx = big.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, big.height);
+  ctx.textBaseline = "alphabetic";
+
+  const wrap = (text, size, color, weight = 400, lineH = 1.35) => {
+    ctx.font = `${weight} ${size}px ${font}`; ctx.fillStyle = color; ctx.textAlign = "left";
+    let line = "";
+    for (const word of text.split(" ")) {
+      const test = line ? line + " " + word : word;
+      if (ctx.measureText(test).width > W - 2 * pad && line) {
+        y += size * lineH; ctx.fillText(line, pad, y); line = word;
+      } else line = test;
+    }
+    if (line) { y += size * lineH; ctx.fillText(line, pad, y); }
+  };
+
+  let y = pad - 10;
+  wrap(info.title, 64, INK, 700, 1.2);
+  wrap(info.date, 28, MUTED);
+  y += 16;
+  wrap(info.avg, 32, INK);
+  y += 30;
+
+  // Table: first column left, the rest right-aligned.
+  const cols = [pad, 330, 540, 740, W - pad];
+  const rowH = 58;
+  info.table.forEach((cells, i) => {
+    const isHead = i === 0, isFoot = info.hasFoot && i === info.table.length - 1;
+    y += rowH;
+    ctx.font = `${isHead || isFoot ? 600 : 400} 32px ${font}`;
+    ctx.fillStyle = INK;
+    if (cells[1] === "cut off" && !isHead) {
+      ctx.textAlign = "left"; ctx.fillText(cells[0], cols[0], y);
+      ctx.fillStyle = MUTED; ctx.textAlign = "center"; ctx.fillText("cut off", (cols[1] + cols[3]) / 2 - 40, y);
+      ctx.fillStyle = INK; ctx.textAlign = "right"; ctx.fillText(cells[4], cols[4], y);
+    } else {
+      cells.forEach((c, k) => { ctx.textAlign = k === 0 ? "left" : "right"; ctx.fillText(c, cols[k], y); });
+    }
+    // Rules: black under the header and above the averages row, grey between reps.
+    const lineY = y + 20;
+    const beforeFoot = info.hasFoot && i === info.table.length - 2;
+    if (isHead || beforeFoot) { ctx.fillStyle = INK; ctx.fillRect(pad, lineY, W - 2 * pad, 2); }
+    else if (!isFoot) { ctx.fillStyle = "#ddd"; ctx.fillRect(pad, lineY, W - 2 * pad, 1); }
+  });
+  y += 50;
+
+  // Chart, drawn at half size and 2x scale so its text stays readable.
+  const chart = document.createElement("canvas");
+  drawReport(chart, result, (W - 2 * pad) / 2, 2);
+  ctx.drawImage(chart, pad, y);
+  ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.strokeRect(pad, y, chart.width, chart.height);
+  y += chart.height + 16;
+
+  wrap(info.note, 26, MUTED);
+  y += pad;
+
+  canvas.width = W; canvas.height = Math.ceil(y);
+  canvas.getContext("2d").drawImage(big, 0, 0);
 }

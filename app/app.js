@@ -1,6 +1,6 @@
 import { FilesetResolver, PoseLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.1.1/vision_bundle.mjs";
 import { analyze, framesToColumns, JOINTS, VIS_MIN } from "./pipeline.js";
-import { drawReport } from "./chart.js";
+import { drawReport, drawReportImage } from "./chart.js";
 
 const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.1.1/wasm";
 // "heavy" matches the Python pipeline and runs smoothly on recent phones.
@@ -242,7 +242,37 @@ function draw(pose, w, h) {
   // Front camera: show it like a mirror. Landmarks stay in camera coordinates.
   ctx.setTransform(mirrored ? -1 : 1, 0, 0, 1, mirrored ? w : 0, 0);
   ctx.drawImage(video, 0, 0, w, h);
-  if (!pose) return;
+  if (pose) drawSkeleton(ctx, pose, w, h);
+  ctx.setTransform(1, 0, 0, 1, 0, 0); // text is never mirrored
+  if (rec) drawOverlay(ctx, w, h);
+}
+
+// Burned into the saved video: knee angle, rep count, time since Start.
+function drawOverlay(ctx, w, h) {
+  const u = Math.min(w, h) / 100; // 1% of the short side
+  const font = 'system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif';
+  const pad = 2.5 * u, x = 3 * u, y = 3 * u, bw = 40 * u, bh = 25 * u;
+  ctx.fillStyle = "rgba(255,255,255,0.92)";
+  ctx.fillRect(x, y, bw, bh);
+  ctx.strokeStyle = "#000"; ctx.lineWidth = Math.max(1, 0.4 * u);
+  ctx.strokeRect(x, y, bw, bh);
+  ctx.fillStyle = "#000"; ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
+  ctx.font = `700 ${12 * u}px ${font}`;
+  const angle = shownAngle === null ? "--" : `${Math.round(shownAngle)}°`;
+  ctx.fillText(angle, x + pad, y + 13.5 * u);
+  ctx.font = `${4.2 * u}px ${font}`;
+  ctx.fillStyle = "#555";
+  ctx.fillText("knee", x + pad, y + 19 * u);
+  const secs = Math.max(0, lastTs / 1000 - recStart);
+  const clock = `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")}`;
+  ctx.fillStyle = "#000";
+  ctx.font = `600 ${4.6 * u}px ${font}`;
+  ctx.fillText(`Reps ${$("reps").textContent}   ${clock}`, x + pad, y + bh - pad);
+  ctx.fillStyle = "#d62728";
+  ctx.beginPath(); ctx.arc(x + bw - 4 * u, y + 4 * u, 1.6 * u, 0, 7); ctx.fill();
+}
+
+function drawSkeleton(ctx, pose, w, h) {
   const s = Math.max(w, h) / 360;
   const seg = (a, b, color, width) => {
     ctx.strokeStyle = color; ctx.lineWidth = width;
@@ -299,20 +329,57 @@ function updateReadout(frame) {
 }
 
 // ---- recording ----
-function toggleRecord() {
+// The camera canvas (video + tracking + angle box) is recorded as it's drawn.
+// iPhone Safari records MP4, which Photos accepts.
+let recorder = null, chunks = [];
+
+function pickVideoType() {
+  if (!window.MediaRecorder) return null;
+  for (const t of ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm"]) {
+    if (MediaRecorder.isTypeSupported(t)) return t;
+  }
+  return "";
+}
+
+function startRecorder() {
+  const type = pickVideoType();
+  const canvas = $("view");
+  if (type === null || !canvas.captureStream) { recorder = null; return; }
+  try {
+    recorder = new MediaRecorder(canvas.captureStream(30), { ...(type ? { mimeType: type } : {}), videoBitsPerSecond: 6_000_000 });
+    chunks = [];
+    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    recorder.start(1000);
+  } catch {
+    recorder = null; // no video then; the analysis still works
+  }
+}
+
+function stopRecorder() {
+  if (!recorder || recorder.state === "inactive") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    recorder.onstop = () => resolve(chunks.length ? new Blob(chunks, { type: recorder.mimeType || "video/mp4" }) : null);
+    recorder.stop();
+  });
+}
+
+async function toggleRecord() {
   if (!rec) {
     rec = [];
     recStart = lastTs / 1000;
     $("record").textContent = "Stop";
     $("reps").textContent = "0";
     renderControls(); // camera can't change mid-set
+    startRecorder();
     return;
   }
   const frames = rec;
+  $("record").disabled = true;
+  const blob = await stopRecorder(); // keep drawing until the recorder has the last frame
   rec = null;
   $("record").textContent = "Start";
   closeCamera();
-  showResults(frames);
+  showResults(frames, blob);
 }
 
 // ---- results ----
@@ -326,11 +393,29 @@ const kneeText = (row) => {
   return `${Math.round(row.knee)}°`;
 };
 
-function showResults(frames) {
+let saveFiles = [];   // video + report image, ready before the Save tap (iPhone needs that)
+
+function showResults(frames, videoBlob = null) {
   window.squatLastFrames = frames; // for tests and debugging
   const result = frames.length >= 30 ? analyze(framesToColumns(frames)) : null;
   lastResult = result;
   show("results");
+  const d = new Date(), two = (n) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`;
+  saveFiles = [];
+  const vid = $("res-video");
+  if (vid.src) URL.revokeObjectURL(vid.src);
+  if (videoBlob) {
+    const ext = videoBlob.type.includes("mp4") ? "mp4" : "webm";
+    saveFiles.push(new File([videoBlob], `squat-${stamp}.${ext}`, { type: videoBlob.type.split(";")[0] }));
+    vid.src = URL.createObjectURL(videoBlob);
+    vid.hidden = false;
+  } else {
+    vid.removeAttribute("src");
+    vid.hidden = true;
+  }
+  $("save").hidden = !videoBlob && !result;
+  $("save-status").textContent = "";
   const body = $("res-table").querySelector("tbody");
   body.innerHTML = "";
   $("res-table").querySelector("tfoot")?.remove();
@@ -343,13 +428,11 @@ function showResults(frames) {
       : "A rep counts once your hips drop by at least 15% of your leg length. Check that your whole body stays in frame.";
     $("res-table").hidden = true;
     $("res-note").textContent = "";
-    $("save-chart").hidden = !result;
     chart.hidden = !result;
     if (result) drawReport(chart, result, chartWidth());
     return;
   }
   $("res-table").hidden = false;
-  $("save-chart").hidden = false;
   chart.hidden = false;
 
   const n = result.rows.length;
@@ -383,20 +466,51 @@ function showResults(frames) {
   $("res-note").textContent = note;
 
   drawReport(chart, result, chartWidth());
+
+  // The report as one picture for Photos: summary, table, chart.
+  const table = [["Rep", "Down", "Pause", "Up", "Knee"]];
+  for (const row of result.rows) {
+    table.push(row.complete
+      ? [String(row.n), ...row.durations.map(sec), kneeText(row)]
+      : [String(row.n), "cut off", "", "", kneeText(row)]);
+  }
+  const foot = $("res-table").querySelector("tfoot");
+  if (foot) table.push([...foot.querySelectorAll("td")].map((td) => td.textContent));
+  const img = document.createElement("canvas");
+  drawReportImage(img, result, {
+    title: $("res-title").textContent,
+    date: new Date().toLocaleString([], { dateStyle: "medium", timeStyle: "short" }),
+    avg: $("res-avg").textContent,
+    table, hasFoot: !!foot,
+    note,
+  });
+  img.toBlob((b) => { if (b) saveFiles.push(new File([b], `squat-${stamp}-report.png`, { type: "image/png" })); }, "image/png");
 }
 
 const chartWidth = () => Math.min(640, document.documentElement.clientWidth) - 32 - 2;
 
-async function saveChart() {
-  const blob = await new Promise((r) => $("chart").toBlob(r, "image/png"));
-  const name = `squat-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.png`;
-  const file = new File([blob], name, { type: "image/png" });
-  if (navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === "AbortError") return; }
+// Websites can't write to Photos directly: the share sheet's "Save" does it.
+// share() must be called straight from the tap on iPhone, so the files are
+// prepared when the results open, and nothing is awaited before this call.
+function saveToPhotos() {
+  const files = saveFiles.slice();
+  if (!files.length) return;
+  if (navigator.canShare?.({ files })) {
+    navigator.share({ files }).then(
+      () => { $("save-status").textContent = "Saved."; },
+      (e) => { if (e.name !== "AbortError") download(files); });
+    return;
   }
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = name; a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  download(files);
+}
+
+function download(files) {
+  for (const f of files) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(f); a.download = f.name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+  $("save-status").textContent = "Downloaded.";
 }
 
 // ---- wiring ----
@@ -407,7 +521,7 @@ $("flip").addEventListener("click", flipCamera);
 $("zoom").addEventListener("change", setZoom);
 $("zoom").addEventListener("input", () => { $("zoom-value").textContent = `${(+$("zoom").value).toFixed(1)}×`; });
 $("new-set").addEventListener("click", openCamera);
-$("save-chart").addEventListener("click", saveChart);
+$("save").addEventListener("click", saveToPhotos);
 window.addEventListener("resize", () => { if (lastResult && !$("results").hidden) drawReport($("chart"), lastResult, chartWidth()); });
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

@@ -246,6 +246,12 @@ or below hip height, or with heavy occlusion.
       zoom slider where the browser supports zoom; all locked while
       recording. Camera screen is a column, nothing covers the video.
       Live at https://ojaskothari.github.io/squat/
+- [x] 2026-12-14: phone app saves the set: the camera canvas (video +
+      skeleton + burned-in knee angle / reps / time box) is recorded with
+      MediaRecorder (MP4 on iPhone), and a full report image (table +
+      chart + notes, 1080 px) is made. "Save to Photos" shares both via
+      the share sheet (websites can't write to Photos without a tap).
+      Service worker now revalidates app files (no mixed old/new modules).
 - [ ] Phone app: live pose still loses tracking when a plate hides the
       head (same as ojas225side); a tracking glitch can count as a fake
       short rep.

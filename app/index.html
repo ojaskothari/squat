@@ -51,6 +51,7 @@
 <section id="results" class="screen" hidden>
   <h1 id="res-title"></h1>
   <p id="res-avg"></p>
+  <video id="res-video" controls playsinline muted hidden></video>
   <canvas id="chart"></canvas>
   <table id="res-table">
     <thead><tr><th>Rep</th><th>Down</th><th>Pause</th><th>Up</th><th>Knee</th></tr></thead>
@@ -58,9 +59,10 @@
   </table>
   <p id="res-note" class="note"></p>
   <div class="row">
-    <button id="save-chart">Save chart</button>
+    <button id="save">Save to Photos</button>
     <button id="new-set" class="primary">New set</button>
   </div>
+  <p id="save-status" class="status"></p>
 </section>
 
 <script type="module" src="app.js"></script>
