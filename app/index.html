@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Squat</title>
+<meta name="theme-color" content="#ffffff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Squat">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<main id="home" class="screen">
+  <h1>Squat</h1>
+  <p>Film a set and get the timing of each rep and how deep your knees bend.</p>
+  <p>Put the phone on the floor or a bench, side-on or at an angle, with your whole body in frame. Start standing.</p>
+  <button id="open-camera" class="primary">Camera</button>
+  <p id="home-status" class="status"></p>
+</main>
+
+<section id="camera" class="screen" hidden>
+  <canvas id="view"></canvas>
+  <div class="readout">
+    <div><span id="angle">--</span><small>knee</small></div>
+    <div><span id="reps">0</span><small>reps</small></div>
+  </div>
+  <p id="hint" class="hint"></p>
+  <div class="bar">
+    <button id="close-camera">Close</button>
+    <button id="record" class="primary" disabled>Start</button>
+  </div>
+</section>
+
+<section id="results" class="screen" hidden>
+  <h1 id="res-title"></h1>
+  <p id="res-avg"></p>
+  <canvas id="chart"></canvas>
+  <table id="res-table">
+    <thead><tr><th>Rep</th><th>Down</th><th>Pause</th><th>Up</th><th>Knee</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <p id="res-note" class="note"></p>
+  <div class="row">
+    <button id="save-chart">Save chart</button>
+    <button id="new-set" class="primary">New set</button>
+  </div>
+</section>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

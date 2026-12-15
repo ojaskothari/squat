@@ -230,3 +230,16 @@ or below hip height, or with heavy occlusion.
       (stale results deleted). Results: home, ojas205, chay285 ok;
       diag_01 warn (angle fit 12%); img-7447 warn (real 26% zoom at 11 s);
       side.MOV refused (person found 77%, knee + ankle 39%).
+- [x] 2026-12-14: phone app in app/ (static, GitHub Pages, installable).
+      MediaPipe JS 1.1.1 runs in the browser; pipeline ported to
+      app/pipeline.js (smoothing, reps, view-corrected knee angle).
+      tests/check_js_port.py: JS matches Python on all 8 saved landmark
+      CSVs (timing 0.01 s, angle 0.1°). Camera → live knee angle + rep
+      count → Stop → chart (report.png without targets) + rep table.
+      Headless-Chrome test with ojas225back as the camera: knees within
+      ~5° of Python; phase times vary ±0.3 s run to run with the "full"
+      model, heavy matches Python but ran ~15 fps here (?model=heavy).
+      Deploy: .github/workflows/pages.yml (needs a public repo or Pro).
+- [ ] Phone app: measure heavy-model fps on a real phone; if ≥ 20 fps,
+      make it the default. Live pose still loses tracking when a plate
+      hides the head (same as ojas225side).
