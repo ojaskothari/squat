@@ -46,15 +46,11 @@ button:disabled { opacity: 0.35; }
   flex-direction: column;
   background: var(--bg);
 }
-.readout { display: flex; border-bottom: 1px solid var(--line); }
-.readout div { flex: 1; padding: 6px 16px; }
-.readout div + div { border-left: 1px solid var(--line); }
-.readout span { font-size: 36px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.readout small { margin-left: 8px; color: var(--muted); font-size: 14px; }
 .stage { flex: 1; min-height: 0; position: relative; }
-#view { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+#preview { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+#preview.mirror { transform: scaleX(-1); }
 .hint {
-  height: 40px;
+  height: 44px;
   margin: 0;
   padding: 0 16px;
   display: flex;
@@ -78,6 +74,9 @@ button:disabled { opacity: 0.35; }
 .bar button.primary { flex: 2; }
 
 /* Results */
+.render-box { margin: 8px 0; }
+#render-canvas { display: block; width: 100%; max-height: 40vh; object-fit: contain; background: #fff; border: 1px solid var(--line); }
+#render-status { margin: 6px 0 0; }
 #res-video { display: block; width: 100%; max-height: 60vh; background: #000; margin: 8px 0; border: 1px solid var(--line); }
 #save-status { margin-top: 8px; }
 #chart { display: block; margin: 8px 0 16px; border: 1px solid var(--line); }

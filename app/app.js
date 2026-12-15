@@ -1,5 +1,5 @@
 import { FilesetResolver, PoseLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.1.1/vision_bundle.mjs";
-import { analyze, framesToColumns, JOINTS, VIS_MIN } from "./pipeline.js";
+import { analyze, framesToColumns, VIS_MIN } from "./pipeline.js";
 import { drawReport, drawReportImage } from "./chart.js";
 
 const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.1.1/wasm";
@@ -9,9 +9,11 @@ const MODEL_NAME = new URLSearchParams(location.search).get("model") === "full" 
 const MODEL_MB = MODEL_NAME === "heavy" ? 30 : 9;
 const MODEL = `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${MODEL_NAME}/float16/1/pose_landmarker_${MODEL_NAME}.task`;
 const IDX = { left_hip: 23, right_hip: 24, left_knee: 25, right_knee: 26, left_ankle: 27, right_ankle: 28 };
+// Points kept per frame for drawing the skeleton on the saved video.
+const DRAW_PTS = [11, 12, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32];
 const DRAW = [[11, 12], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 31], [28, 32], [27, 29], [28, 30]];
-const LIVE_KEEP_S = 12;       // live buffer used to estimate leg side and camera angle
-const UPDATE_MS = 700;        // how often to re-run the analysis while filming
+const PHASE_COLORS = { down: "#d62728", pause: "#2ca02c", up: "#9467bd" };
+const FONT = 'system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif';
 
 const $ = (id) => document.getElementById(id);
 const show = (id) => {
@@ -20,10 +22,10 @@ const show = (id) => {
 };
 
 let landmarker = null;
-let stream = null, video = null, running = false, wakeLock = null;
-let lastTs = 0, live = [], rec = null, recStart = 0;
-let est = { side: null, view: 1 };   // from the latest analysis
-let shownAngle = null, lastUpdate = 0, lastResult = null;
+let stream = null, running = false, wakeLock = null;
+let lastTs = 0, seen = 0, rec = null, recStart = 0;
+let lastResult = null;
+const video = $("preview");
 
 // ---- model ----
 async function loadModel() {
@@ -43,7 +45,9 @@ async function loadModel() {
 }
 
 // ---- camera ----
-let mirrored = false;          // front camera: preview drawn mirrored
+// The preview is the camera feed itself, so it stays smooth. Pose runs on the
+// side and never holds up what you see.
+let mirrored = false;          // front camera: preview shown mirrored
 let cameras = [];              // [{id, label, facing}] once permission is granted
 let currentId = null;
 
@@ -58,19 +62,11 @@ async function startStream(video_constraints, cam = null) {
   currentId = cam?.id ?? settings.deviceId ?? null;
   const facing = cam?.facing ?? cameras.find((c) => c.id === currentId)?.facing ?? settings.facingMode;
   mirrored = facing === "user";
-  if (!video) {
-    video = document.createElement("video");
-    video.playsInline = true; video.muted = true;
-  }
   video.srcObject = stream;
+  video.classList.toggle("mirror", mirrored);
   await video.play();
-  resetLive();
-}
-
-function resetLive() {
-  live = []; est = { side: null, view: 1 }; shownAngle = null;
-  $("angle").textContent = "--";
-  if (!rec) $("record").disabled = true; // until frames flow again (see onFrame)
+  seen = 0;
+  if (!rec) $("record").disabled = true; // until pose frames flow (see onFrame)
 }
 
 // Lenses from device labels. iPhone: "Back Ultra Wide Camera", "Back Camera",
@@ -90,7 +86,7 @@ async function listCameras() {
   const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
   cameras = devices.map((d) => {
     const l = d.label.toLowerCase();
-    const facing = l.includes("front") || l.includes("user") || l.includes("facing front") ? "user" : "environment";
+    const facing = l.includes("front") || l.includes("user") ? "user" : "environment";
     return { id: d.deviceId, label: d.label, facing };
   });
 }
@@ -98,8 +94,8 @@ async function listCameras() {
 function renderControls() {
   const box = $("lenses");
   box.innerHTML = "";
-  const back = cameras.filter((c) => c.facing === "environment");
-  const named = back.map((c) => ({ ...c, name: lensName(c) })).filter((c) => c.name);
+  const named = cameras.filter((c) => c.facing === "environment")
+    .map((c) => ({ ...c, name: lensName(c) })).filter((c) => c.name);
   const order = { "0.5×": 0, "1×": 1, "Zoom": 2 };
   named.sort((a, b) => order[a.name] - order[b.name]);
   if (!mirrored && named.length > 1) {
@@ -112,9 +108,8 @@ function renderControls() {
       box.appendChild(b);
     }
   }
-  const hasFront = cameras.some((c) => c.facing === "user");
   const flip = $("flip");
-  flip.hidden = !(hasFront && cameras.length > 1);
+  flip.hidden = !(cameras.some((c) => c.facing === "user") && cameras.length > 1);
   flip.disabled = !!rec;
 
   // Zoom slider, where the browser lets us zoom the current camera.
@@ -138,7 +133,7 @@ async function switchTo(constraints, cam = null) {
   try {
     await startStream(constraints, cam);
   } catch (e) {
-    $("hint").textContent = `Couldn't switch camera: ${e.message}`;
+    setHint(`Couldn't switch camera: ${e.message}`);
   }
   renderControls();
 }
@@ -154,7 +149,6 @@ async function setZoom() {
   const v = +$("zoom").value;
   $("zoom-value").textContent = `${v.toFixed(1)}×`;
   try { await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ zoom: v }] }); } catch {}
-  resetLive(); // the view changed: re-measure standing leg lengths
 }
 
 async function openCamera() {
@@ -165,7 +159,7 @@ async function openCamera() {
     await listCameras(); // labels are only available after camera permission
     const id = stream.getVideoTracks()[0].getSettings?.().deviceId;
     const cam = cameras.find((c) => c.id === id);
-    if (cam) { currentId = cam.id; mirrored = cam.facing === "user"; }
+    if (cam) { currentId = cam.id; mirrored = cam.facing === "user"; video.classList.toggle("mirror", mirrored); }
   } catch (e) {
     $("home-status").textContent = e.name === "NotAllowedError"
       ? "Camera access was blocked. Allow it in your browser settings and try again."
@@ -177,9 +171,9 @@ async function openCamera() {
   $("open-camera").disabled = false;
 
   rec = null;
-  $("reps").textContent = "0";
   $("record").textContent = "Start";
-  resetLive();
+  $("record").disabled = true;
+  setHint("");
   show("camera");
   renderControls();
   try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
@@ -191,6 +185,7 @@ function closeCamera() {
   running = false;
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
+  video.srcObject = null;
   wakeLock?.release?.().catch(() => {});
   wakeLock = null;
 }
@@ -217,121 +212,45 @@ function onFrame(meta) {
   const pose = res.landmarks?.[0];
   const world = res.worldLandmarks?.[0];
 
-  const frame = { t: ts / 1000, w, h, p: null };
+  const frame = { t: ts / 1000, w, h, p: null, d: null };
   if (pose) {
     frame.p = {};
     for (const [name, i] of Object.entries(IDX)) {
       frame.p[name] = [pose[i].x, pose[i].y, pose[i].visibility ?? 0, world ? world[i].z : NaN];
     }
+    frame.d = DRAW_PTS.flatMap((i) => [pose[i].x, pose[i].y]);
   }
-  live.push(frame);
+  seen++;
   // The first few frames on a cold start can take seconds (GPU shader setup),
   // which would leave a hole at the start of a set. Allow Start once frames flow.
-  if (!rec && live.length >= 10 && $("record").disabled) $("record").disabled = false;
-  while (live.length && live[0].t < frame.t - LIVE_KEEP_S) live.shift();
+  if (!rec && seen >= 10 && $("record").disabled) $("record").disabled = false;
   if (rec) rec.push({ ...frame, t: frame.t - recStart });
-
-  draw(pose, w, h);
-  updateReadout(frame);
+  updateHint(frame);
 }
 
-function draw(pose, w, h) {
-  const c = $("view");
-  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-  const ctx = c.getContext("2d");
-  // Front camera: show it like a mirror. Landmarks stay in camera coordinates.
-  ctx.setTransform(mirrored ? -1 : 1, 0, 0, 1, mirrored ? w : 0, 0);
-  ctx.drawImage(video, 0, 0, w, h);
-  if (pose) drawSkeleton(ctx, pose, w, h);
-  ctx.setTransform(1, 0, 0, 1, 0, 0); // text is never mirrored
-  if (rec) drawOverlay(ctx, w, h);
+function legVisible(p) {
+  const v = (s) => Math.min(p[`${s}_knee`][2], p[`${s}_ankle`][2]);
+  return Math.max(v("left"), v("right")) > VIS_MIN;
 }
 
-// Burned into the saved video: knee angle, rep count, time since Start.
-function drawOverlay(ctx, w, h) {
-  const u = Math.min(w, h) / 100; // 1% of the short side
-  const font = 'system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif';
-  const pad = 2.5 * u, x = 3 * u, y = 3 * u, bw = 40 * u, bh = 25 * u;
-  ctx.fillStyle = "rgba(255,255,255,0.92)";
-  ctx.fillRect(x, y, bw, bh);
-  ctx.strokeStyle = "#000"; ctx.lineWidth = Math.max(1, 0.4 * u);
-  ctx.strokeRect(x, y, bw, bh);
-  ctx.fillStyle = "#000"; ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
-  ctx.font = `700 ${12 * u}px ${font}`;
-  const angle = shownAngle === null ? "--" : `${Math.round(shownAngle)}°`;
-  ctx.fillText(angle, x + pad, y + 13.5 * u);
-  ctx.font = `${4.2 * u}px ${font}`;
-  ctx.fillStyle = "#555";
-  ctx.fillText("knee", x + pad, y + 19 * u);
-  const secs = Math.max(0, lastTs / 1000 - recStart);
-  const clock = `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")}`;
-  ctx.fillStyle = "#000";
-  ctx.font = `600 ${4.6 * u}px ${font}`;
-  ctx.fillText(`Reps ${$("reps").textContent}   ${clock}`, x + pad, y + bh - pad);
-  ctx.fillStyle = "#d62728";
-  ctx.beginPath(); ctx.arc(x + bw - 4 * u, y + 4 * u, 1.6 * u, 0, 7); ctx.fill();
+const clock = (secs) => `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")}`;
+
+function setHint(text) {
+  const el = $("hint");
+  if (el.textContent !== text) el.textContent = text;
 }
 
-function drawSkeleton(ctx, pose, w, h) {
-  const s = Math.max(w, h) / 360;
-  const seg = (a, b, color, width) => {
-    ctx.strokeStyle = color; ctx.lineWidth = width;
-    ctx.beginPath(); ctx.moveTo(pose[a].x * w, pose[a].y * h); ctx.lineTo(pose[b].x * w, pose[b].y * h); ctx.stroke();
-  };
-  for (const [a, b] of DRAW) seg(a, b, "rgba(255,255,255,0.9)", 2 * s);
-  const side = est.side ?? pickVisibleSide(pose);
-  const [hp, kn, an] = side === "left" ? [23, 25, 27] : [24, 26, 28];
-  seg(hp, kn, "#d62728", 3 * s); seg(kn, an, "#d62728", 3 * s);
-  ctx.fillStyle = "#d62728";
-  for (const i of [hp, kn, an]) { ctx.beginPath(); ctx.arc(pose[i].x * w, pose[i].y * h, 3.5 * s, 0, 7); ctx.fill(); }
-}
-
-function pickVisibleSide(pose) {
-  const v = (k, a) => Math.min(pose[k].visibility ?? 0, pose[a].visibility ?? 0);
-  return v(25, 27) >= v(26, 28) ? "left" : "right";
-}
-
-// Knee angle for one frame, with the camera-angle correction from the latest analysis.
-function frameAngle(frame) {
-  if (!frame.p) return null;
-  const side = est.side ?? (Math.min(frame.p.left_knee[2], frame.p.left_ankle[2]) >= Math.min(frame.p.right_knee[2], frame.p.right_ankle[2]) ? "left" : "right");
-  const [hip, knee, ankle] = JOINTS.map((j) => frame.p[`${side}_${j}`]);
-  if (Math.min(knee[2], ankle[2]) <= VIS_MIN) return null;
-  const P = (q) => [q[0] * frame.w, q[1] * frame.h];
-  const [H, K, A] = [P(hip), P(knee), P(ankle)];
-  const tx = (H[0] - K[0]) / est.view, ty = H[1] - K[1], sx = (A[0] - K[0]) / est.view, sy = A[1] - K[1];
-  const c = (tx * sx + ty * sy) / (Math.hypot(tx, ty) * Math.hypot(sx, sy));
-  return (Math.acos(Math.max(-1, Math.min(1, c))) * 180) / Math.PI;
-}
-
-function updateReadout(frame) {
-  const a = frameAngle(frame);
-  if (a === null) {
-    $("angle").textContent = "--";
-    shownAngle = null;
-  } else {
-    shownAngle = shownAngle === null ? a : shownAngle + 0.5 * (a - shownAngle);
-    $("angle").textContent = `${Math.round(shownAngle)}°`;
-  }
-
-  if (!frame.p) $("hint").textContent = "Can't see you. Step back so your whole body is in frame.";
-  else if (a === null) $("hint").textContent = "Can't see your knees and ankles clearly.";
-  else if (!rec) $("hint").textContent = "Tap Start while standing, then do your set.";
-  else $("hint").textContent = "";
-
-  const now = performance.now();
-  if (now - lastUpdate < UPDATE_MS) return;
-  lastUpdate = now;
-  const frames = rec && rec.length > 60 ? rec : live;
-  const r = analyze(framesToColumns(frames));
-  if (r && Number.isFinite(r.ka.view)) est = { side: r.ka.side, view: r.ka.view };
-  if (rec && r) $("reps").textContent = String(r.rows.length);
+function updateHint(frame) {
+  if (!frame.p) setHint("Can't see you. Step back so your whole body is in frame.");
+  else if (!legVisible(frame.p)) setHint("Can't see your knees and ankles clearly.");
+  else if (rec) setHint(`Recording ${clock(lastTs / 1000 - recStart)}`);
+  else setHint("Tap Start while standing, then do your set.");
 }
 
 // ---- recording ----
-// The camera canvas (video + tracking + angle box) is recorded as it's drawn.
-// iPhone Safari records MP4, which Photos accepts.
-let recorder = null, chunks = [];
+// The camera feed is recorded directly (the phone's hardware encoder, cheap).
+// The tracking is added after Stop (see renderTracked).
+let recorder = null, chunks = [], recorderStart = 0;
 
 function pickVideoType() {
   if (!window.MediaRecorder) return null;
@@ -341,25 +260,30 @@ function pickVideoType() {
   return "";
 }
 
-function startRecorder() {
+function makeRecorder(src) {
   const type = pickVideoType();
-  const canvas = $("view");
-  if (type === null || !canvas.captureStream) { recorder = null; return; }
+  if (type === null) return null;
   try {
-    recorder = new MediaRecorder(canvas.captureStream(30), { ...(type ? { mimeType: type } : {}), videoBitsPerSecond: 6_000_000 });
-    chunks = [];
-    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-    recorder.start(1000);
+    return new MediaRecorder(src, { ...(type ? { mimeType: type } : {}), videoBitsPerSecond: 6_000_000 });
   } catch {
-    recorder = null; // no video then; the analysis still works
+    return null;
   }
 }
 
-function stopRecorder() {
-  if (!recorder || recorder.state === "inactive") return Promise.resolve(null);
+function startRecorder() {
+  recorder = makeRecorder(stream);
+  if (!recorder) return; // no video then; the analysis still works
+  chunks = [];
+  recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  recorder.start(1000);
+  recorderStart = performance.now() / 1000;
+}
+
+function stopRecorder(r, parts) {
+  if (!r || r.state === "inactive") return Promise.resolve(null);
   return new Promise((resolve) => {
-    recorder.onstop = () => resolve(chunks.length ? new Blob(chunks, { type: recorder.mimeType || "video/mp4" }) : null);
-    recorder.stop();
+    r.onstop = () => resolve(parts.length ? new Blob(parts, { type: r.mimeType || "video/mp4" }) : null);
+    r.stop();
   });
 }
 
@@ -368,18 +292,148 @@ async function toggleRecord() {
     rec = [];
     recStart = lastTs / 1000;
     $("record").textContent = "Stop";
-    $("reps").textContent = "0";
     renderControls(); // camera can't change mid-set
     startRecorder();
     return;
   }
   const frames = rec;
   $("record").disabled = true;
-  const blob = await stopRecorder(); // keep drawing until the recorder has the last frame
+  const blob = await stopRecorder(recorder, chunks);
+  // Video time 0 is when the recorder started; landmark times count from Start.
+  const offset = recorder ? recorderStart - recStart : 0;
   rec = null;
   $("record").textContent = "Start";
   closeCamera();
-  showResults(frames, blob);
+  showResults(frames, blob, offset);
+}
+
+// ---- tracked video ----
+// Replays the recording once, drawing the skeleton and a box with the knee
+// angle, rep and phase onto each frame, and records that. No pose model here:
+// it reuses the landmarks from filming and the final (view-corrected) angles,
+// so the numbers match the report. Takes about as long as the set.
+let renderToken = 0;
+
+function lowerBound(arr, t) {
+  let lo = 0, hi = arr.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m].t < t) lo = m + 1; else hi = m; }
+  return lo;
+}
+
+function overlayAt(result, tau) {
+  const t = result.sig.t;
+  let angle = NaN;
+  if (t.length && tau >= t[0] && tau <= t[t.length - 1]) {
+    const k = Math.min(t.length - 2, Math.max(0, Math.floor((tau - t[0]) / (t[1] - t[0]))));
+    const f = (tau - t[k]) / (t[k + 1] - t[k]);
+    angle = result.ka.knee[k] + f * (result.ka.knee[k + 1] - result.ka.knee[k]);
+  }
+  let rep = null, phase = null;
+  for (const row of result.rows) {
+    const r = row.rep;
+    if (tau >= t[r.start] && tau <= t[r.end]) {
+      rep = row.n;
+      phase = tau < t[r.pauseStart] ? "down" : tau < t[r.pauseEnd] ? "pause" : "up";
+    }
+  }
+  const done = result.rows.filter((row) => t[row.rep.end] < tau).length;
+  return { angle, rep, phase, done };
+}
+
+function drawSkeleton(ctx, d, w, h, side) {
+  const s = Math.max(w, h) / 360;
+  const P = (i) => { const k = DRAW_PTS.indexOf(i); return [d[2 * k] * w, d[2 * k + 1] * h]; };
+  const seg = (a, b, color, width) => {
+    const [ax, ay] = P(a), [bx, by] = P(b);
+    ctx.strokeStyle = color; ctx.lineWidth = width;
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+  };
+  for (const [a, b] of DRAW) seg(a, b, "rgba(255,255,255,0.9)", 2 * s);
+  const [hp, kn, an] = side === "left" ? [23, 25, 27] : [24, 26, 28];
+  seg(hp, kn, "#d62728", 3 * s); seg(kn, an, "#d62728", 3 * s);
+  ctx.fillStyle = "#d62728";
+  for (const i of [hp, kn, an]) { const [x, y] = P(i); ctx.beginPath(); ctx.arc(x, y, 3.5 * s, 0, 7); ctx.fill(); }
+}
+
+function drawBox(ctx, w, h, o) {
+  const u = Math.min(w, h) / 100;
+  const pad = 2.5 * u, x = 3 * u, y = 3 * u, bw = 40 * u, bh = 25 * u;
+  ctx.fillStyle = "rgba(255,255,255,0.92)";
+  ctx.fillRect(x, y, bw, bh);
+  ctx.strokeStyle = "#000"; ctx.lineWidth = Math.max(1, 0.4 * u);
+  ctx.strokeRect(x, y, bw, bh);
+  ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = "#000"; ctx.font = `700 ${12 * u}px ${FONT}`;
+  ctx.fillText(Number.isFinite(o.angle) ? `${Math.round(o.angle)}°` : "--", x + pad, y + 13.5 * u);
+  ctx.fillStyle = "#555"; ctx.font = `${4.2 * u}px ${FONT}`;
+  ctx.fillText("knee", x + pad, y + 19 * u);
+  ctx.font = `600 ${4.6 * u}px ${FONT}`;
+  if (o.rep) {
+    ctx.fillStyle = PHASE_COLORS[o.phase];
+    ctx.fillRect(x + pad, y + bh - pad - 3.6 * u, 3.6 * u, 3.6 * u);
+    ctx.fillStyle = "#000";
+    ctx.fillText(`Rep ${o.rep}  ${o.phase}`, x + pad + 5.4 * u, y + bh - pad);
+  } else {
+    ctx.fillStyle = "#000";
+    ctx.fillText(`Reps ${o.done}`, x + pad, y + bh - pad);
+  }
+}
+
+async function renderTracked(rawBlob, frames, result, offset, onProgress, token) {
+  const src = document.createElement("video");
+  src.muted = true; src.playsInline = true; src.preload = "auto";
+  // Kept in the page (iPhone only decodes videos that are in it), but invisible.
+  src.style.cssText = "position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none";
+  document.body.appendChild(src);
+  const url = URL.createObjectURL(rawBlob);
+  src.src = url;
+  try {
+    await new Promise((ok, fail) => { src.onloadeddata = ok; src.onerror = () => fail(new Error("can't read the recording")); });
+    const w = src.videoWidth, h = src.videoHeight;
+    const canvas = $("render-canvas");
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    const side = result?.ka.side ?? "left";
+    const total = frames.length ? frames[frames.length - 1].t - offset : src.duration || 1;
+
+    const paint = (mediaTime) => {
+      const tau = mediaTime + offset; // landmark time
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(src, 0, 0, w, h);
+      const i = lowerBound(frames, tau);
+      const near = [frames[i - 1], frames[i]].filter(Boolean)
+        .sort((a, b) => Math.abs(a.t - tau) - Math.abs(b.t - tau))[0];
+      if (near?.d && Math.abs(near.t - tau) < 0.2) drawSkeleton(ctx, near.d, w, h, side);
+      if (result) drawBox(ctx, w, h, overlayAt(result, tau));
+      onProgress(Math.min(1, mediaTime / total));
+    };
+    paint(0);
+
+    const out = makeRecorder(canvas.captureStream(30));
+    if (!out) throw new Error("this browser can't record video");
+    const parts = [];
+    out.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
+    out.start(1000);
+    const ended = new Promise((ok) => { src.onended = ok; });
+    if (src.requestVideoFrameCallback) {
+      const step = (now, meta) => { if (token !== renderToken) return; paint(meta.mediaTime); src.requestVideoFrameCallback(step); };
+      src.requestVideoFrameCallback(step);
+    } else {
+      const step = () => { if (token !== renderToken || src.ended) return; paint(src.currentTime); requestAnimationFrame(step); };
+      requestAnimationFrame(step);
+    }
+    await src.play();
+    await Promise.race([ended, new Promise((ok) => {
+      const check = setInterval(() => { if (token !== renderToken) { clearInterval(check); ok(); } }, 200);
+      src.addEventListener("ended", () => clearInterval(check));
+    })]);
+    src.pause();
+    if (token !== renderToken) { out.stop(); return null; }
+    return await stopRecorder(out, parts);
+  } finally {
+    URL.revokeObjectURL(url);
+    src.remove();
+  }
 }
 
 // ---- results ----
@@ -393,29 +447,55 @@ const kneeText = (row) => {
   return `${Math.round(row.knee)}°`;
 };
 
-let saveFiles = [];   // video + report image, ready before the Save tap (iPhone needs that)
+let saveFiles = { video: null, report: null };  // ready before the Save tap (iPhone needs that)
 
-function showResults(frames, videoBlob = null) {
+function stampNow() {
+  const d = new Date(), two = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`;
+}
+
+function videoFile(blob, stamp) {
+  const ext = blob.type.includes("mp4") ? "mp4" : "webm";
+  return new File([blob], `squat-${stamp}.${ext}`, { type: blob.type.split(";")[0] });
+}
+
+function updateSaveButton() {
+  $("save").disabled = !saveFiles.video && !saveFiles.report;
+}
+
+function showResults(frames, rawBlob = null, offset = 0) {
   window.squatLastFrames = frames; // for tests and debugging
   const result = frames.length >= 30 ? analyze(framesToColumns(frames)) : null;
   lastResult = result;
   show("results");
-  const d = new Date(), two = (n) => String(n).padStart(2, "0");
-  const stamp = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`;
-  saveFiles = [];
+  const stamp = stampNow();
+  saveFiles = { video: null, report: null };
+  $("save-status").textContent = "";
+  $("save").hidden = !rawBlob && !result;
+  updateSaveButton();
+
+  // Video: add the tracking now, in the background; the report shows meanwhile.
   const vid = $("res-video");
   if (vid.src) URL.revokeObjectURL(vid.src);
-  if (videoBlob) {
-    const ext = videoBlob.type.includes("mp4") ? "mp4" : "webm";
-    saveFiles.push(new File([videoBlob], `squat-${stamp}.${ext}`, { type: videoBlob.type.split(";")[0] }));
-    vid.src = URL.createObjectURL(videoBlob);
-    vid.hidden = false;
-  } else {
-    vid.removeAttribute("src");
-    vid.hidden = true;
+  vid.removeAttribute("src"); vid.hidden = true;
+  $("render-box").hidden = !rawBlob;
+  if (rawBlob) {
+    const token = ++renderToken;
+    $("render-status").textContent = "Adding the tracking to your video...";
+    renderTracked(rawBlob, frames, result, offset, (p) => {
+      if (token === renderToken) $("render-status").textContent = `Adding the tracking to your video: ${Math.round(p * 100)}%`;
+    }, token).catch(() => null).then((tracked) => {
+      if (token !== renderToken) return;
+      const blob = tracked ?? rawBlob; // fall back to the plain recording
+      saveFiles.video = videoFile(blob, stamp);
+      vid.src = URL.createObjectURL(blob);
+      vid.hidden = false;
+      $("render-box").hidden = true;
+      if (!tracked) $("save-status").textContent = "Couldn't add the tracking, so the plain video is saved.";
+      updateSaveButton();
+    });
   }
-  $("save").hidden = !videoBlob && !result;
-  $("save-status").textContent = "";
+
   const body = $("res-table").querySelector("tbody");
   body.innerHTML = "";
   $("res-table").querySelector("tfoot")?.remove();
@@ -484,17 +564,23 @@ function showResults(frames, videoBlob = null) {
     table, hasFoot: !!foot,
     note,
   });
-  img.toBlob((b) => { if (b) saveFiles.push(new File([b], `squat-${stamp}-report.png`, { type: "image/png" })); }, "image/png");
+  img.toBlob((b) => {
+    if (b) saveFiles.report = new File([b], `squat-${stamp}-report.png`, { type: "image/png" });
+    updateSaveButton();
+  }, "image/png");
 }
 
 const chartWidth = () => Math.min(640, document.documentElement.clientWidth) - 32 - 2;
 
 // Websites can't write to Photos directly: the share sheet's "Save" does it.
 // share() must be called straight from the tap on iPhone, so the files are
-// prepared when the results open, and nothing is awaited before this call.
+// prepared beforehand, and nothing is awaited before this call.
 function saveToPhotos() {
-  const files = saveFiles.slice();
+  const files = [saveFiles.video, saveFiles.report].filter(Boolean);
   if (!files.length) return;
+  if (!saveFiles.video && !$("render-box").hidden) {
+    $("save-status").textContent = "The video is still being made. Saving the report only.";
+  }
   if (navigator.canShare?.({ files })) {
     navigator.share({ files }).then(
       () => { $("save-status").textContent = "Saved."; },
@@ -515,12 +601,15 @@ function download(files) {
 
 // ---- wiring ----
 $("open-camera").addEventListener("click", openCamera);
-$("close-camera").addEventListener("click", () => { rec = null; closeCamera(); show("home"); });
+$("close-camera").addEventListener("click", () => {
+  if (recorder?.state === "recording") recorder.stop();
+  rec = null; closeCamera(); show("home");
+});
 $("record").addEventListener("click", toggleRecord);
 $("flip").addEventListener("click", flipCamera);
 $("zoom").addEventListener("change", setZoom);
 $("zoom").addEventListener("input", () => { $("zoom-value").textContent = `${(+$("zoom").value).toFixed(1)}×`; });
-$("new-set").addEventListener("click", openCamera);
+$("new-set").addEventListener("click", () => { renderToken++; openCamera(); });
 $("save").addEventListener("click", saveToPhotos);
 window.addEventListener("resize", () => { if (lastResult && !$("results").hidden) drawReport($("chart"), lastResult, chartWidth()); });
 

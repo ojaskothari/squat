@@ -25,11 +25,7 @@
 </main>
 
 <section id="camera" class="screen" hidden>
-  <div class="readout">
-    <div><span id="angle">--</span><small>knee</small></div>
-    <div><span id="reps">0</span><small>reps</small></div>
-  </div>
-  <div class="stage"><canvas id="view"></canvas></div>
+  <div class="stage"><video id="preview" playsinline muted autoplay></video></div>
   <p id="hint" class="hint"></p>
   <div id="controls" class="controls">
     <div class="lens-row">
@@ -51,6 +47,10 @@
 <section id="results" class="screen" hidden>
   <h1 id="res-title"></h1>
   <p id="res-avg"></p>
+  <div id="render-box" class="render-box" hidden>
+    <canvas id="render-canvas"></canvas>
+    <p id="render-status" class="status"></p>
+  </div>
   <video id="res-video" controls playsinline muted hidden></video>
   <canvas id="chart"></canvas>
   <table id="res-table">

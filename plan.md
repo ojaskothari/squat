@@ -252,6 +252,12 @@ or below hip height, or with heavy occlusion.
       chart + notes, 1080 px) is made. "Save to Photos" shares both via
       the share sheet (websites can't write to Photos without a tap).
       Service worker now revalidates app files (no mixed old/new modules).
+- [x] 2026-12-14: lag fix. Preview is the camera feed itself (no canvas),
+      no live angle / rep count / analysis; pose runs on the side (~30 fps
+      in the Chrome test, was ~18). Camera stream recorded directly. After
+      Stop the report shows at once, then the video is replayed once with
+      skeleton + box (final view-corrected knee angle, rep, phase) drawn
+      from the saved landmarks (no model), ~1x the set length.
 - [ ] Phone app: live pose still loses tracking when a plate hides the
       head (same as ojas225side); a tracking glitch can count as a fake
       short rep.
