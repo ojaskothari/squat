@@ -21,6 +21,8 @@ const DOWN_AT = -0.15;
 const UP_AT = -0.05;
 const STILL_V = 0.08;
 const NEAR = 0.03;
+const FEET_MOVED = 0.25;
+const EDGE_S = 0.5;
 
 const VIS_MIN = 0.5;
 const STAND_NEAR = 0.03;
@@ -303,6 +305,47 @@ export function findReps(h, speed) {
   return reps;
 }
 
+// Walking in / out at either end of the set (src/reps.py trim_set): reps
+// before the first and after the last real-looking one are dropped. Real =
+// not cut off by the recording starting / stopping, and feet planted (the
+// steadier ankle moved at most FEET_MOVED leg lengths). If half or more of the
+// timed reps fail the feet check, the camera is probably moving with the
+// lifter, so the check is skipped.
+export function feetSpread(lm, sig, rep) {
+  const t0 = sig.t[rep.start], t1 = sig.t[rep.end];
+  const idx = [];
+  lm.t_s.forEach((v, i) => { if (v >= t0 && v <= t1) idx.push(i); });
+  const leg = idx.length ? median(idx.map((i) => sig.refPx[i])) : NaN;
+  const spreads = [];
+  for (const s of SIDES) {
+    const xs = [], ys = [];
+    for (const i of idx) {
+      const x = lm[`${s}_ankle_x`][i] * lm.img_w[i], y = lm[`${s}_ankle_y`][i] * lm.img_h[i];
+      if (isNum(x) && isNum(y)) { xs.push(x); ys.push(y); }
+    }
+    if (xs.length < 3) continue;
+    const dx = percentile(xs, 90) - percentile(xs, 10), dy = percentile(ys, 90) - percentile(ys, 10);
+    spreads.push(Math.hypot(dx, dy) / leg);
+  }
+  return spreads.length ? Math.min(...spreads) : NaN;
+}
+
+export function trimSet(reps, lm, sig) {
+  let moved = reps.map((r) => feetSpread(lm, sig, r) > FEET_MOVED);
+  const timed = moved.filter((m, k) => reps[k].complete);
+  if (timed.length && 2 * timed.filter(Boolean).length >= timed.length) moved = reps.map(() => false);
+  const t = sig.t, last = t.length - 1;
+  const atEdge = reps.map((r) => r.start === 0 || r.end === last ||
+    (!r.complete && (t[r.start] - t[0] < EDGE_S || t[last] - t[r.end] < EDGE_S)));
+  const real = reps.map((r, k) => k).filter((k) => !moved[k] && !atEdge[k]);
+  if (!real.length) return reps;
+  return reps.slice(real[0], real[real.length - 1] + 1);
+}
+
+export function detectReps(lm, sig) {
+  return trimSet(findReps(sig.smooth, sig.speed), lm, sig);
+}
+
 // ---- step 3: knee angle from any view ----
 function legPoints(lm, side) {
   const n = lm.t_s.length;
@@ -419,7 +462,7 @@ export function analyze(lm) {
   const sig = processSignal(lm);
   if (!sig.t.length) return null;
   const ka = kneeAngles(lm, sig);
-  const reps = findReps(sig.smooth, sig.speed);
+  const reps = detectReps(lm, sig);
   const t = sig.t;
   const rows = reps.map((r, k) => {
     const row = { n: k + 1, rep: r, complete: r.complete, start: t[r.start], end: t[r.end] };

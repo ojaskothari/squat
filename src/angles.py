@@ -329,7 +329,7 @@ def plot(ka, reps, out_path):
 
 
 def main():
-    from src.reps import find_reps  # here to avoid a circular import
+    from src.reps import detect_reps  # here to avoid a circular import
 
     parser = argparse.ArgumentParser(description="Knee angle from any camera angle.")
     parser.add_argument("video")
@@ -342,7 +342,7 @@ def main():
     lm = load_landmarks(csv_path)
     sig = process(lm)
     ka = knee_angles(lm, sig, args.focal)
-    reps = find_reps(sig["smooth"], sig["speed"])
+    reps = detect_reps(lm, sig)
 
     print(describe(ka))
     standing = sig["smooth"] > -STAND_NEAR

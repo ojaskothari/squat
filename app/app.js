@@ -298,7 +298,10 @@ function startRecorder() {
   if (!recorder) return; // no video then; the analysis still works
   chunks = [];
   recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-  recorder.start(1000);
+  // One piece, no timeslice: iPhone builds a timeslice recording out of
+  // fragments, and the result can report the wrong length and seek badly
+  // (a 22 s set came out as a 10 s video).
+  recorder.start();
   recorderStart = performance.now() / 1000;
 }
 
@@ -496,6 +499,7 @@ function seek(v, t) {
       else finish();
     }, { once: true });
     v.currentTime = t;
+    setTimeout(finish, 1500); // never hang on a seek that doesn't land
   });
 }
 
@@ -632,7 +636,7 @@ function showResults(frames, rawBlob = null, offset = 0) {
   let note = `Times are in seconds. Knee is the smallest knee angle in the rep, measured on your ${ka.side} leg; `;
   note += ka.viewDeg < 10 ? "the camera was close to side-on." : `the camera was about ${Math.round(ka.viewDeg)}° from side-on.`;
   if (result.rows.some((r) => r.uncertain)) note += " A range means two ways of measuring the angle disagreed at the bottom of that rep.";
-  if (result.rows.some((r) => !r.complete)) note += " A rep is cut off when it was already moving as filming started or stopped.";
+  if (result.rows.some((r) => !r.complete)) note += " A rep is cut off when the tracking lost you partway through, so it can't be timed.";
   $("res-note").textContent = note;
 
   drawReport(chart, result, chartWidth());

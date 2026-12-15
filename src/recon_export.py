@@ -25,7 +25,7 @@ import numpy as np
 
 from src.angles import knee_angles
 from src.pose import default_csv_path, load_landmarks, px
-from src.reps import find_reps
+from src.reps import detect_reps
 from src.smoothing import fill_short_gaps, process, resample_uniform, smooth_and_speed
 
 LEG_M = 0.88  # standing hip-above-ankle height in metres (scale only: angles don't depend on it)
@@ -155,7 +155,7 @@ def main():
     lm = load_landmarks(default_csv_path(args.video))
     sig = process(lm)
     ka = knee_angles(lm, sig)
-    reps = find_reps(sig["smooth"], sig["speed"])
+    reps = detect_reps(lm, sig)
     out = Path("data/out") / Path(args.video).stem / "pose.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(export_pose(lm, sig, ka, reps), separators=(",", ":")))

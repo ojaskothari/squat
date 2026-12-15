@@ -16,7 +16,7 @@ import numpy as np
 
 from src.angles import bottom_angle, knee_angles
 from src.pose import load_landmarks
-from src.reps import find_reps
+from src.reps import detect_reps
 from src.smoothing import process
 
 TOL_S = 0.01    # phase timing
@@ -27,7 +27,7 @@ def python_result(csv):
     lm = load_landmarks(csv)
     sig = process(lm)
     ka = knee_angles(lm, sig)
-    reps = find_reps(sig["smooth"], sig["speed"])
+    reps = detect_reps(lm, sig)
     t = sig["t"]
     out = []
     for r in reps:

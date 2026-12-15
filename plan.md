@@ -268,6 +268,23 @@ or below hip height, or with heavy occlusion.
       feed (lines only, no angle).
 - [ ] Phone app: check the frame-by-frame save speed on a real iPhone
       (seeking may be slower than in Chrome).
+- [x] 2026-12-14: walking in / out no longer counts as a rep (src/reps.py
+      trim_set, ported to app/pipeline.js). Reps before the first and after
+      the last real-looking rep are dropped; real = not cut off by the
+      recording start/stop, and feet planted (steadier ankle moves <= 0.25
+      leg lengths; fixed-camera real reps 0.02-0.18, walking/glitches
+      0.3-3). Mid-set reps are never dropped. Handheld clips that follow
+      the lifter move the feet in the picture too (0.2-0.8 on real reps),
+      so if >= half the timed reps fail the feet check it is skipped.
+      All 16 clips: every drop checked by eye (walk-ins, re-racks, the
+      ojas225side head-occlusion glitches, side.MOV 12 -> 6); no timed
+      mid-set rep lost. Not yet tested on an app recording that includes
+      the walk itself (the saved video was cut short, see below).
+- [x] 2026-12-14: saved video came out short on iPhone (22 s set -> 9.3 s
+      video). Likely cause: recording with a 1 s timeslice makes a
+      fragmented MP4 that iPhone reports/seeks wrongly. Now records in one
+      piece; seeks time out after 1.5 s. Needs checking on the phone.
+- [ ] Knee angles were badly off on the 2026-12-14 22:27 app set
+      (report: 76/68/45/87-102°; camera ~35° from side-on, at home).
 - [ ] Phone app: live pose still loses tracking when a plate hides the
-      head (same as ojas225side); a tracking glitch can count as a fake
-      short rep.
+      head (same as ojas225side).

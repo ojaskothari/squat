@@ -33,6 +33,20 @@ STILL_V = 0.08
 # and a frame only counts as "back at the top" if it's this close to standing.
 NEAR = 0.03
 
+# Setting up alone, you press Start, walk to your spot, squat, then walk back
+# to stop. Walking can dip the hips enough to look like a rep, so reps at the
+# start and end of the set are dropped unless they look real: not cut off by
+# the recording starting or stopping, and feet planted. Mid-set reps are never dropped.
+# Feet planted: the steadier ankle's 10th-90th percentile spread over the rep,
+# in leg lengths, at most FEET_MOVED (fixed-camera clips: real reps 0.02-0.18,
+# walking / glitches 0.3-3). A handheld camera that follows the lifter moves
+# the feet in the picture too; if half or more of the timed reps fail, assume
+# that and skip the feet check (better an extra rep than a lost real one).
+FEET_MOVED = 0.25
+# A cut-off rep this close to the start / end of the recording was cut by the
+# recording (dropped at the ends of the set), not by a tracking gap (kept).
+EDGE_S = 0.5
+
 TARGET = (2.0, 2.0, 1.0)  # eccentric, pause, concentric (s)
 TOLERANCE = 0.3
 
@@ -135,6 +149,46 @@ def find_reps(h, speed, **kwargs):
     return reps
 
 
+def feet_spread(lm, sig, rep):
+    """How far the steadier ankle moved during the rep, in leg lengths (NaN if unknown)."""
+    from src.pose import px
+
+    t_raw, t = lm["t_s"], sig["t"]
+    m = (t_raw >= t[rep.start]) & (t_raw <= t[rep.end])
+    leg = np.nanmedian(sig["ref_px"][m]) if m.any() else np.nan
+    spreads = []
+    for s in ("left", "right"):
+        x, y = px(lm, f"{s}_ankle", "x")[m], px(lm, f"{s}_ankle", "y")[m]
+        ok = np.isfinite(x) & np.isfinite(y)
+        if ok.sum() < 3:
+            continue
+        dx = np.percentile(x[ok], 90) - np.percentile(x[ok], 10)
+        dy = np.percentile(y[ok], 90) - np.percentile(y[ok], 10)
+        spreads.append(np.hypot(dx, dy) / leg)
+    return min(spreads) if spreads else np.nan
+
+
+def trim_set(reps, lm, sig, max_spread=FEET_MOVED):
+    """Drop reps before the first and after the last real-looking rep."""
+    moved = [feet_spread(lm, sig, r) > max_spread for r in reps]
+    timed = [m for r, m in zip(reps, moved) if r.complete]
+    if timed and 2 * sum(timed) >= len(timed):  # camera moving with the lifter
+        moved = [False] * len(reps)
+    t, last = sig["t"], len(sig["t"]) - 1
+    at_edge = [r.start == 0 or r.end == last or
+               (not r.complete and (t[r.start] - t[0] < EDGE_S or t[last] - t[r.end] < EDGE_S))
+               for r in reps]
+    real = [n for n, (m, e) in enumerate(zip(moved, at_edge)) if not m and not e]
+    if not real:
+        return reps
+    return reps[real[0]:real[-1] + 1]
+
+
+def detect_reps(lm, sig):
+    """find_reps on the smoothed signal, minus walking in / out at either end."""
+    return trim_set(find_reps(sig["smooth"], sig["speed"]), lm, sig)
+
+
 def verdicts(durations, target=TARGET, tol=TOLERANCE):
     """Per phase: 'ok', 'fast' (too short) or 'slow' (too long)."""
     out = []
@@ -221,7 +275,7 @@ def main():
     lm = load_landmarks(csv_path)
     sig = process(lm)
     t, h = sig["t"], sig["smooth"]
-    reps = find_reps(h, sig["speed"])
+    reps = detect_reps(lm, sig)
     knee = knee_angles(lm, sig)["knee"]
 
     print_table(reps, t, knee)

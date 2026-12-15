@@ -21,7 +21,7 @@ from src.pose import LANDMARK_NAMES, load_landmarks, px
 from src.quality import check_clip
 from src.recon_export import export_pose
 from src.quality import describe as describe_quality
-from src.reps import find_reps
+from src.reps import detect_reps
 from src.smoothing import process
 from src.video_io import read_frames
 
@@ -36,7 +36,7 @@ def analyze(csv_path, focal=None):
     lm = load_landmarks(csv_path)
     sig = process(lm)
     ka = knee_angles(lm, sig, focal)
-    reps = find_reps(sig["smooth"], sig["speed"])
+    reps = detect_reps(lm, sig)
     return lm, sig, ka, reps
 
 
