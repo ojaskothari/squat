@@ -25,12 +25,23 @@
 </main>
 
 <section id="camera" class="screen" hidden>
-  <canvas id="view"></canvas>
   <div class="readout">
     <div><span id="angle">--</span><small>knee</small></div>
     <div><span id="reps">0</span><small>reps</small></div>
   </div>
+  <div class="stage"><canvas id="view"></canvas></div>
   <p id="hint" class="hint"></p>
+  <div id="controls" class="controls">
+    <div class="lens-row">
+      <div id="lenses" class="lenses"></div>
+      <button id="flip" hidden>Flip</button>
+    </div>
+    <label id="zoom-row" class="zoom-row" hidden>
+      <span>Zoom</span>
+      <input id="zoom" type="range">
+      <span id="zoom-value"></span>
+    </label>
+  </div>
   <div class="bar">
     <button id="close-camera">Close</button>
     <button id="record" class="primary" disabled>Start</button>

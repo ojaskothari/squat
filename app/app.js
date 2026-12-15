@@ -3,8 +3,10 @@ import { analyze, framesToColumns, JOINTS, VIS_MIN } from "./pipeline.js";
 import { drawReport } from "./chart.js";
 
 const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.1.1/wasm";
-// "full" runs live on phones. ?model=heavy (the one the Python pipeline uses) is for testing.
-const MODEL_NAME = new URLSearchParams(location.search).get("model") === "heavy" ? "heavy" : "full";
+// "heavy" matches the Python pipeline and runs smoothly on recent phones.
+// ?model=full is lighter, for older phones.
+const MODEL_NAME = new URLSearchParams(location.search).get("model") === "full" ? "full" : "heavy";
+const MODEL_MB = MODEL_NAME === "heavy" ? 30 : 9;
 const MODEL = `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${MODEL_NAME}/float16/1/pose_landmarker_${MODEL_NAME}.task`;
 const IDX = { left_hip: 23, right_hip: 24, left_knee: 25, right_knee: 26, left_ankle: 27, right_ankle: 28 };
 const DRAW = [[11, 12], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 31], [28, 32], [27, 29], [28, 30]];
@@ -41,18 +43,129 @@ async function loadModel() {
 }
 
 // ---- camera ----
+let mirrored = false;          // front camera: preview drawn mirrored
+let cameras = [];              // [{id, label, facing}] once permission is granted
+let currentId = null;
+
+const VIDEO_SIZE = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
+
+// cam: the camera we asked for, if we picked one. Trust that over what the
+// browser reports back, which isn't reliable on every browser.
+async function startStream(video_constraints, cam = null) {
+  stream?.getTracks().forEach((t) => t.stop()); // phones allow one camera at a time
+  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...VIDEO_SIZE, ...video_constraints } });
+  const settings = stream.getVideoTracks()[0].getSettings?.() ?? {};
+  currentId = cam?.id ?? settings.deviceId ?? null;
+  const facing = cam?.facing ?? cameras.find((c) => c.id === currentId)?.facing ?? settings.facingMode;
+  mirrored = facing === "user";
+  if (!video) {
+    video = document.createElement("video");
+    video.playsInline = true; video.muted = true;
+  }
+  video.srcObject = stream;
+  await video.play();
+  resetLive();
+}
+
+function resetLive() {
+  live = []; est = { side: null, view: 1 }; shownAngle = null;
+  $("angle").textContent = "--";
+  if (!rec) $("record").disabled = true; // until frames flow again (see onFrame)
+}
+
+// Lenses from device labels. iPhone: "Back Ultra Wide Camera", "Back Camera",
+// "Back Telephoto Camera", "Front Camera". Virtual multi-lens devices
+// ("Dual", "Triple") are skipped: the plain lenses are clearer to pick from.
+function lensName(c) {
+  const l = c.label.toLowerCase();
+  if (c.facing === "user" || l.includes("front")) return null;
+  if (l.includes("dual") || l.includes("triple")) return null;
+  if (l.includes("ultra")) return "0.5×";
+  if (l.includes("tele")) return "Zoom";
+  if (l.includes("back")) return "1×";
+  return null;
+}
+
+async function listCameras() {
+  const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+  cameras = devices.map((d) => {
+    const l = d.label.toLowerCase();
+    const facing = l.includes("front") || l.includes("user") || l.includes("facing front") ? "user" : "environment";
+    return { id: d.deviceId, label: d.label, facing };
+  });
+}
+
+function renderControls() {
+  const box = $("lenses");
+  box.innerHTML = "";
+  const back = cameras.filter((c) => c.facing === "environment");
+  const named = back.map((c) => ({ ...c, name: lensName(c) })).filter((c) => c.name);
+  const order = { "0.5×": 0, "1×": 1, "Zoom": 2 };
+  named.sort((a, b) => order[a.name] - order[b.name]);
+  if (!mirrored && named.length > 1) {
+    for (const c of named) {
+      const b = document.createElement("button");
+      b.textContent = c.name;
+      b.className = c.id === currentId ? "lens on" : "lens";
+      b.disabled = !!rec;
+      b.addEventListener("click", () => switchTo({ deviceId: { exact: c.id } }, c));
+      box.appendChild(b);
+    }
+  }
+  const hasFront = cameras.some((c) => c.facing === "user");
+  const flip = $("flip");
+  flip.hidden = !(hasFront && cameras.length > 1);
+  flip.disabled = !!rec;
+
+  // Zoom slider, where the browser lets us zoom the current camera.
+  const track = stream?.getVideoTracks()[0];
+  const zoom = track?.getCapabilities?.().zoom;
+  const slider = $("zoom");
+  if (zoom && zoom.max > zoom.min) {
+    slider.min = zoom.min; slider.max = zoom.max; slider.step = zoom.step || 0.1;
+    slider.value = track.getSettings().zoom ?? zoom.min;
+    slider.disabled = !!rec;
+    $("zoom-row").hidden = false;
+    $("zoom-value").textContent = `${(+slider.value).toFixed(1)}×`;
+  } else {
+    $("zoom-row").hidden = true;
+  }
+  $("controls").hidden = box.children.length === 0 && flip.hidden && $("zoom-row").hidden;
+}
+
+async function switchTo(constraints, cam = null) {
+  if (rec) return;
+  try {
+    await startStream(constraints, cam);
+  } catch (e) {
+    $("hint").textContent = `Couldn't switch camera: ${e.message}`;
+  }
+  renderControls();
+}
+
+function flipCamera() {
+  const want = mirrored ? "environment" : "user";
+  const cam = cameras.find((c) => c.facing === want && (want === "user" || lensName(c) === "1×"))
+    ?? cameras.find((c) => c.facing === want);
+  switchTo(cam ? { deviceId: { exact: cam.id } } : { facingMode: want }, cam ?? { id: null, facing: want });
+}
+
+async function setZoom() {
+  const v = +$("zoom").value;
+  $("zoom-value").textContent = `${v.toFixed(1)}×`;
+  try { await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ zoom: v }] }); } catch {}
+  resetLive(); // the view changed: re-measure standing leg lengths
+}
+
 async function openCamera() {
-  $("home-status").textContent = "Starting camera. The first time, the pose model (9 MB) downloads too.";
+  $("home-status").textContent = `Starting camera. The first time, the pose model (${MODEL_MB} MB) downloads too.`;
   $("open-camera").disabled = true;
   try {
-    const [s] = await Promise.all([
-      navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
-      }),
-      loadModel(),
-    ]);
-    stream = s;
+    await Promise.all([startStream({ facingMode: "environment" }), loadModel()]);
+    await listCameras(); // labels are only available after camera permission
+    const id = stream.getVideoTracks()[0].getSettings?.().deviceId;
+    const cam = cameras.find((c) => c.id === id);
+    if (cam) { currentId = cam.id; mirrored = cam.facing === "user"; }
   } catch (e) {
     $("home-status").textContent = e.name === "NotAllowedError"
       ? "Camera access was blocked. Allow it in your browser settings and try again."
@@ -63,19 +176,15 @@ async function openCamera() {
   $("home-status").textContent = "";
   $("open-camera").disabled = false;
 
-  video = document.createElement("video");
-  video.playsInline = true; video.muted = true; video.srcObject = stream;
-  await video.play();
-
-  live = []; rec = null; est = { side: null, view: 1 }; shownAngle = null;
+  rec = null;
   $("reps").textContent = "0";
-  $("angle").textContent = "--";
   $("record").textContent = "Start";
-  $("record").disabled = true; // until the model has warmed up (see onFrame)
+  resetLive();
   show("camera");
+  renderControls();
   try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
   running = true;
-  loop();
+  loop(++loopId);
 }
 
 function closeCamera() {
@@ -86,10 +195,14 @@ function closeCamera() {
   wakeLock = null;
 }
 
-function loop() {
-  if (!running) return;
-  if (video.requestVideoFrameCallback) video.requestVideoFrameCallback((now, meta) => { onFrame(meta); loop(); });
-  else requestAnimationFrame(() => { onFrame(null); loop(); });
+// Each open starts a new loop id; a callback left over from an earlier
+// open (same video element) sees a stale id and stops, so only one runs.
+let loopId = 0;
+function loop(id) {
+  if (!running || id !== loopId) return;
+  const next = (meta) => { if (running && id === loopId) { onFrame(meta); loop(id); } };
+  if (video.requestVideoFrameCallback) video.requestVideoFrameCallback((now, meta) => next(meta));
+  else requestAnimationFrame(() => next(null));
 }
 
 function onFrame(meta) {
@@ -126,10 +239,11 @@ function draw(pose, w, h) {
   const c = $("view");
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
   const ctx = c.getContext("2d");
+  // Front camera: show it like a mirror. Landmarks stay in camera coordinates.
+  ctx.setTransform(mirrored ? -1 : 1, 0, 0, 1, mirrored ? w : 0, 0);
   ctx.drawImage(video, 0, 0, w, h);
   if (!pose) return;
   const s = Math.max(w, h) / 360;
-  ctx.lineWidth = 3 * s; ctx.strokeStyle = "#fff";
   const seg = (a, b, color, width) => {
     ctx.strokeStyle = color; ctx.lineWidth = width;
     ctx.beginPath(); ctx.moveTo(pose[a].x * w, pose[a].y * h); ctx.lineTo(pose[b].x * w, pose[b].y * h); ctx.stroke();
@@ -191,6 +305,7 @@ function toggleRecord() {
     recStart = lastTs / 1000;
     $("record").textContent = "Stop";
     $("reps").textContent = "0";
+    renderControls(); // camera can't change mid-set
     return;
   }
   const frames = rec;
@@ -288,6 +403,9 @@ async function saveChart() {
 $("open-camera").addEventListener("click", openCamera);
 $("close-camera").addEventListener("click", () => { rec = null; closeCamera(); show("home"); });
 $("record").addEventListener("click", toggleRecord);
+$("flip").addEventListener("click", flipCamera);
+$("zoom").addEventListener("change", setZoom);
+$("zoom").addEventListener("input", () => { $("zoom-value").textContent = `${(+$("zoom").value).toFixed(1)}×`; });
 $("new-set").addEventListener("click", openCamera);
 $("save-chart").addEventListener("click", saveChart);
 window.addEventListener("resize", () => { if (lastResult && !$("results").hidden) drawReport($("chart"), lastResult, chartWidth()); });

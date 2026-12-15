@@ -240,6 +240,12 @@ or below hip height, or with heavy occlusion.
       ~5° of Python; phase times vary ±0.3 s run to run with the "full"
       model, heavy matches Python but ran ~15 fps here (?model=heavy).
       Deploy: .github/workflows/pages.yml (needs a public repo or Pro).
-- [ ] Phone app: measure heavy-model fps on a real phone; if ≥ 20 fps,
-      make it the default. Live pose still loses tracking when a plate
-      hides the head (same as ojas225side).
+- [x] 2026-12-14: heavy model is the phone default (smooth on the user's
+      phone; ?model=full for older phones). Camera controls: lens buttons
+      from device labels (0.5× / 1× / Zoom), Flip (front camera mirrored),
+      zoom slider where the browser supports zoom; all locked while
+      recording. Camera screen is a column, nothing covers the video.
+      Live at https://ojaskothari.github.io/squat/
+- [ ] Phone app: live pose still loses tracking when a plate hides the
+      head (same as ojas225side); a tracking glitch can count as a fake
+      short rep.
